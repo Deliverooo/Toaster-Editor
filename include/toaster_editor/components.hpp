@@ -2,7 +2,7 @@
 
 #include <entt/entity/entity.hpp>
 
-#include "asset.hpp"
+#include "asset/asset.hpp"
 #include "toast_math/math_vector.hpp"
 
 namespace toaster::rnd

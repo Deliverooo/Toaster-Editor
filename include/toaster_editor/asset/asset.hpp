@@ -2,6 +2,7 @@
 
 #include <random>
 #include <toast_render/material.hpp>
+#include <toast_lib/string.hpp>
 
 using namespace toaster;
 
@@ -27,6 +28,30 @@ namespace tste
 		eStaticMesh = 2u,
 		eMax        = 3u
 	};
+
+	constexpr auto asset_type_to_string(EAssetType p_type) -> CString
+	{
+		switch (p_type)
+		{
+			case EAssetType::eTexture: return "Texture";
+			case EAssetType::eMaterial: return "Material";
+			case EAssetType::eStaticMesh: return "StaticMesh";
+			case EAssetType::eMax: return "???";
+			default: return "???";
+		}
+	}
+
+	constexpr auto asset_type_from_string(StringView p_str) -> EAssetType
+	{
+		if (p_str == "Texture")
+			return EAssetType::eTexture;
+		if (p_str == "Material")
+			return EAssetType::eMaterial;
+		if (p_str == "StaticMesh")
+			return EAssetType::eStaticMesh;
+
+		return EAssetType::eMax;
+	}
 
 	enum class EAssetState : uint8
 	{
@@ -54,6 +79,17 @@ namespace tste
 
 	struct MaterialAsset;
 	TST_DECLARE_HANDLE(MaterialAsset);
+
+	// Used in the serialisation and deserialisation of materials, it is not stored anywhere in the assets
+	struct MaterialAssetData
+	{
+		math::Float4                          albedoColour{1.0f, 1.0f, 1.0f, 1.0f};
+		float32                               roughness{0.0f};
+		float32                               metalness{0.0f};
+		bool                                  backfaceCulling{true};
+		bool                                  transparent{false};
+		rnd::PerMaterialTextureArray<AssetID> textureIds;
+	};
 
 	struct MaterialAsset
 	{

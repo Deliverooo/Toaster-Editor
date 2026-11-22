@@ -3,7 +3,7 @@
 #include <toast_render/material.hpp>
 
 #include "application.hpp"
-#include "editor_asset_manager.hpp"
+#include "asset/editor_asset_manager.hpp"
 #include "editor_camera.hpp"
 #include "shader_library.hpp"
 
@@ -28,7 +28,7 @@ namespace tste
 		PFFArray<gpu::BufferHandle>  cameraUBOs;
 		PFFArray<gpu::DeviceAddress> cameraBDAs;
 
-		rnd::MaterialHandle defaultMaterial;
+		MaterialAssetHandle defaultMaterial;
 
 		entt::entity testEntity;
 	};

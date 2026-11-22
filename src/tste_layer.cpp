@@ -316,9 +316,10 @@ namespace tste
 						  Vector<uint8>               mesh_meshlet_indices;
 						  Vector<rnd::MaterialHandle> mesh_materials;
 
-						  math::Vector mesh_bounds{
-							  load_gltf_mesh(asset, mesh, scene_materials, p_layer.defaultMaterial, mesh_vertices, mesh_meshlets, mesh_meshlet_vertices,
-											 mesh_meshlet_indices, mesh_materials)
+						  rnd::MaterialHandle material_handle{p_layer.assetMngr.materialAssets[p_layer.defaultMaterial].material};
+						  math::Vector        mesh_bounds{
+							  load_gltf_mesh(asset, mesh, scene_materials, material_handle, mesh_vertices, mesh_meshlets, mesh_meshlet_vertices, mesh_meshlet_indices,
+											 mesh_materials)
 						  };
 
 						  mesh_handle = rnd::static_mesh_create(p_app.meshMngr, mesh_state_tracker, mesh_vertices, mesh_meshlets, mesh_meshlet_vertices,
@@ -400,8 +401,9 @@ namespace tste
 							  .gpuCtx = p_app.gpuCtx,
 							  .allocCtx = p_app.allocCtx,
 							  .uploadCtx = p_app.uploadCtx,
-							  .resourceHeap = p_app.resourceHeap
-						  });
+							  .frameCtx = p_app.frameCtx,
+							  .resourceHeap = p_app.resourceHeap,
+						  }, "C:/ToasterEngine/Test/assets");
 
 		#pragma region camera
 
@@ -428,24 +430,28 @@ namespace tste
 		ImGui_ImplToaster_Init(imgui_toaster_init_info);
 		ImGui_ImplGlfw_InitForVulkan(p_app.window.window, true);
 
-		p_layer.defaultMaterial = rnd::material_create(p_app.materialMngr);
-		rnd::material_set_albedo_colour(p_app.materialMngr, p_layer.defaultMaterial, {1.0f, 1.0f, 1.0f, 1.0f});
+		asset_registry_scan(p_layer.assetMngr.registry);
 
-		p_layer.assetMngr.registry[1ull] = AssetMetadata{1ull, R"(C:\Users\Oliver\Pictures\baki_man.jpg)", 0ull, EAssetType::eTexture};
-		TextureAssetHandle texture_asset{texture_asset_load(p_layer.assetMngr, 1ull)};
+		AssetID             material_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "materials/Test_Material.tmat")};
+		MaterialAssetHandle material_asset{material_asset_load(p_layer.assetMngr, material_id)};
 
-		const auto &asset{p_layer.assetMngr.textureAssets[texture_asset]};
-		rnd::material_set_texture(p_app.materialMngr, p_layer.defaultMaterial, rnd::EMaterialTextureType::eAlbedoMap,
-								  rnd::MaterialTexture{asset.texture, asset.stateTracker, asset.shaderReadHeapSlot});
+		AssetID            texture_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "textures/faces/0019.png")};
+		TextureAssetHandle texture_asset{texture_asset_load(p_layer.assetMngr, texture_id)};
+
+		material_asset_set_texture(p_layer.assetMngr, material_asset, texture_asset, rnd::EMaterialTextureType::eAlbedoMap);
 
 		texture_asset_release(p_layer.assetMngr, texture_asset);
+		p_layer.defaultMaterial = material_asset;
 
 		const std::filesystem::path mesh_path{R"(C:\Users\Oliver\Downloads\main_sponza\main_sponza\NewSponza_Main_glTF_003.gltf)"};
 		p_layer.testEntity = load_gltf_scene_entity(p_app, p_layer, mesh_path);
+		texture_asset_reimport(p_layer.assetMngr, texture_id);
 	}
 
 	auto tste_destroy(Application &p_app, TSTELayer &p_layer) -> void
 	{
+		material_asset_release(p_layer.assetMngr, p_layer.defaultMaterial);
+
 		ImGui_ImplToaster_Shutdown();
 		ImGui_ImplGlfw_Shutdown();
 		ImGui::DestroyContext();

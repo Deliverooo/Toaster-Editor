@@ -43,7 +43,9 @@ set(SRC
 		src/samplers.cpp
 		src/editor_camera.cpp
 		src/light_environment.cpp
-		src/editor_asset_manager.cpp
+		src/asset/asset_metadata.cpp
+		src/asset/asset_registry.cpp
+		src/asset/editor_asset_manager.cpp
 )
 
 add_executable(toaster_editor WIN32 ${SRC})

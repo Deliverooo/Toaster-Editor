@@ -5,27 +5,10 @@
 #include <toast_lib/map.hpp>
 #include <toast_lib/pool.hpp>
 
-#include "asset.hpp"
+#include "asset_registry.hpp"
 
 namespace tste
 {
-	struct AssetMetadata
-	{
-		AssetID               id{c_invalidAssetId};
-		std::filesystem::path path; // The path to the actual asset, not the .meta
-		uint64                sourceWriteTime{0ull};
-		EAssetType            type{EAssetType::eMax};
-	};
-
-	struct EditorAssetManagerDesc
-	{
-		rnd::MaterialManager *            materialMngr{nullptr};
-		gpu::GPUContext *                 gpuCtx{nullptr};
-		gpu::AllocationContext *          allocCtx{nullptr};
-		gpu::UploadContext *              uploadCtx{nullptr};
-		gpu::ResourceDescriptorHeapHandle resourceHeap{nullptr};
-	};
-
 	struct CompletedDiskJob
 	{
 		AssetID    assetId{c_invalidAssetId};
@@ -44,11 +27,7 @@ namespace tste
 
 	struct DecodedMaterialPayload
 	{
-		math::Float4                          albedoColour{1.0f, 1.0f, 1.0f, 1.0f};
-		float32                               roughness{0.5f};
-		float32                               metalness{0.0f};
-		rnd::EMaterialFlags                   flags{};
-		rnd::PerMaterialTextureArray<AssetID> textureIds{};
+		MaterialAssetData assetData{};
 	};
 
 	struct PendingDestroy
@@ -58,12 +37,22 @@ namespace tste
 		EAssetType type{EAssetType::eMax};
 	};
 
+	struct EditorAssetManagerDesc
+	{
+		rnd::MaterialManager *            materialMngr{nullptr};
+		gpu::GPUContext *                 gpuCtx{nullptr};
+		gpu::AllocationContext *          allocCtx{nullptr};
+		gpu::UploadContext *              uploadCtx{nullptr};
+		gpu::FrameContext *               frameCtx{nullptr};
+		gpu::ResourceDescriptorHeapHandle resourceHeap{nullptr};
+		std::filesystem::path             cacheDirectory;
+	};
+
 	struct EditorAssetManager
 	{
 		EditorAssetManagerDesc desc;
 
-		UnorderedMap<AssetID, AssetMetadata>         registry;
-		UnorderedMap<std::filesystem::path, AssetID> pathToId;
+		AssetRegistry registry;
 
 		FixedPool<TextureAsset>  textureAssets;
 		FixedPool<MaterialAsset> materialAssets;
@@ -80,7 +69,7 @@ namespace tste
 		DecodedTexturePayload errorTexturePayload;
 	};
 
-	auto asset_mngr_create(EditorAssetManager &p_out_mngr, const EditorAssetManagerDesc &p_desc) -> void;
+	auto asset_mngr_create(EditorAssetManager &p_out_mngr, const EditorAssetManagerDesc &p_desc, const std::filesystem::path &p_root_dir) -> void;
 	auto asset_mngr_destroy(EditorAssetManager &p_mngr) -> void;
 	auto asset_mngr_update(EditorAssetManager &p_mngr) -> void;
 
@@ -91,6 +80,11 @@ namespace tste
 	auto material_asset_release(EditorAssetManager &p_mngr, MaterialAssetHandle p_handle) -> void;
 
 	auto texture_asset_load(EditorAssetManager &p_mngr, AssetID p_id) -> TextureAssetHandle;
+	auto texture_asset_reimport(EditorAssetManager &p_mngr, AssetID p_id) -> bool;
 
 	auto material_asset_load(EditorAssetManager &p_mngr, AssetID p_id) -> MaterialAssetHandle;
+	auto material_asset_set_texture(EditorAssetManager &p_mngr, MaterialAssetHandle p_material, TextureAssetHandle p_texture, rnd::EMaterialTextureType p_type) -> void;
+
+	auto material_asset_create_new(EditorAssetManager &p_mngr, const std::filesystem::path &p_relative_dir, StringView p_name) -> AssetID;
+	auto material_asset_save(EditorAssetManager &p_mngr, MaterialAssetHandle p_material) -> bool;
 }
