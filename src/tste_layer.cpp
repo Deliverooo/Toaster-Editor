@@ -403,6 +403,7 @@ namespace tste
 							  .uploadCtx = p_app.uploadCtx,
 							  .frameCtx = p_app.frameCtx,
 							  .resourceHeap = p_app.resourceHeap,
+							  .cacheDirectory = "C:/ToasterEngine/Test/cache"
 						  }, "C:/ToasterEngine/Test/assets");
 
 		#pragma region camera

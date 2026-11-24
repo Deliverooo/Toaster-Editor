@@ -1,6 +1,8 @@
 #include "toaster_editor/asset/editor_asset_manager.hpp"
+#include "toaster_editor/asset/ddc.hpp"
 
 #include <execution>
+#include <print>
 #include <fstream>
 #include <toast_gpu/api.hpp>
 #include <toast_gpu/frame.hpp>
@@ -9,8 +11,6 @@
 #include <stb/stb_image.h>
 
 #include <simdjson.h>
-
-#include "toaster_editor/tste_common.hpp"
 
 namespace tste
 {
@@ -90,11 +90,10 @@ namespace tste
 		simdjson::ondemand::array colour_arr;
 		if (doc["albedoColour"].get_array().get(colour_arr) == simdjson::SUCCESS)
 		{
-			uint32 index{0u};
+			uint32             index{0u};
+			Array<float32, 4u> colour{1.0f, 1.0f, 1.0f, 1.0f};
 			for (auto elem: colour_arr)
 			{
-				Array<float32, 4u> colour;
-
 				float64 value{1.0};
 				if (index < 4u && elem.get_double().get(value) == simdjson::SUCCESS)
 					colour[index++] = static_cast<float32>(value);
@@ -132,13 +131,27 @@ namespace tste
 		return true;
 	}
 
-	auto _dispatch_texture_load_job(EditorAssetManager &p_mngr, AssetID p_id, const TextureImportSettings &p_import_settings) -> void
+	auto _dispatch_texture_load_job(EditorAssetManager &         p_mngr, AssetID p_id, const TextureImportSettings &p_import_settings,
+									const std::filesystem::path &p_cache_path) -> void
 	{
 		std::thread{
-			[&p_mngr, texture_path = asset_registry_resolve(p_mngr.registry, p_id), p_id, p_import_settings]()
+			[&p_mngr, texture_path = asset_registry_resolve(p_mngr.registry, p_id), p_id, p_import_settings, p_cache_path]()
 			{
-				auto       payload{new DecodedTexturePayload{}};
-				const bool success{_decode_texture_from_disk(texture_path, p_import_settings, payload)};
+				auto payload{new DecodedTexturePayload{}};
+				bool success{false};
+
+				std::error_code error_code{};
+				if (!p_cache_path.empty() && std::filesystem::exists(p_cache_path, error_code))
+					success = texture_binary_deserialise(p_cache_path, *payload);
+
+				if (!success)
+				{
+					success = _decode_texture_from_disk(texture_path, p_import_settings, payload);
+					if (success && !p_cache_path.empty())
+						texture_binary_serialise(p_cache_path, p_id, *payload);
+				}
+
+				std::println("Success: {}", success);
 
 				if (!success)
 				{
@@ -513,7 +526,10 @@ namespace tste
 
 		p_mngr.loadedTextures[p_id] = out_handle;
 
-		_dispatch_texture_load_job(p_mngr, p_id, import_settings);
+		const std::filesystem::path cache_path{
+			!p_mngr.desc.cacheDirectory.empty() ? ddc_resolve_path(p_mngr.desc.cacheDirectory, ddc_hash_metadata(*metadata)) : std::filesystem::path{}
+		};
+		_dispatch_texture_load_job(p_mngr, p_id, import_settings, cache_path);
 
 		return out_handle;
 	}
@@ -587,7 +603,10 @@ namespace tste
 			std::holds_alternative<TextureImportSettings>(metadata->importSettings) ? std::get<TextureImportSettings>(metadata->importSettings) : TextureImportSettings{}
 		};
 
-		_dispatch_texture_load_job(p_mngr, p_id, import_settings);
+		const std::filesystem::path cache_path{
+			!p_mngr.desc.cacheDirectory.empty() ? ddc_resolve_path(p_mngr.desc.cacheDirectory, ddc_hash_metadata(*metadata)) : std::filesystem::path{}
+		};
+		_dispatch_texture_load_job(p_mngr, p_id, import_settings, cache_path);
 
 		return true;
 	}

@@ -4,6 +4,8 @@
 #include <toast_render/material.hpp>
 #include <toast_lib/string.hpp>
 
+#include "../tste_common.hpp"
+
 using namespace toaster;
 
 namespace tste

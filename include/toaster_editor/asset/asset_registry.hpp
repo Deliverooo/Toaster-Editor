@@ -25,7 +25,9 @@ namespace tste
 
 	inline auto asset_path_key_make(const std::filesystem::path &p_root, const std::filesystem::path &p_abs) -> AssetPathKey
 	{
-		String path_str{std::filesystem::proximate(p_abs, p_root).generic_string<char, std::char_traits<char>, STLAllocator<char> >()};
+		const std::filesystem::path abs{p_abs.is_relative() ? (p_root / p_abs) : p_abs};
+
+		String path_str{abs.lexically_proximate(p_root).generic_string<char, std::char_traits<char>, STLAllocator<char> >()};
 
 		std::ranges::transform(path_str, path_str.begin(), +[](uint8 p_c) noexcept -> int32 { return std::tolower(p_c); });
 
