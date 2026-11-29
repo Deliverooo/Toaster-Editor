@@ -20,7 +20,7 @@ layout (push_constant) uniform PushData
     MaterialBuffer materialBuffer;
     TransformDataBuffer transformBuffer;
     MeshMetadataBuffer meshMetadataBuffer;
-    MaterialIndirectionBuffer materialIndirectionBuffer;
+    MaterialTableBuffer materialTableBuffer;
     PointLightBuffer pointLightBuffer;
     uintptr indirectBuffer;
 
@@ -127,6 +127,6 @@ void main()
 
     //    final_colour = float4(float3(glob.metalness), 1.0f);
 
-    o_Colour = glob.albedo;
+    o_Colour = float4(glob.albedo.rgb * 0.2f, 1.0f);
     //    o_Colour = float4(1.0f);
 }

@@ -13,12 +13,10 @@ namespace tste
 	{
 		if (p_extension == ".png" || p_extension == ".jpg")
 			return EAssetType::eTexture;
-
 		if (p_extension == ".tmat")
 			return EAssetType::eMaterial;
-
 		if (p_extension == ".gltf" || p_extension == ".glb")
-			return EAssetType::eStaticMesh;
+			return EAssetType::ePrefab;
 
 		return EAssetType::eMax;
 	}

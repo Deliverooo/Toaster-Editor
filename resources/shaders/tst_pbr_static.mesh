@@ -22,7 +22,7 @@ layout (push_constant) uniform PushData
     MaterialBuffer materialBuffer;
     TransformDataBuffer transformBuffer;
     MeshMetadataBuffer meshMetadataBuffer;
-    MaterialIndirectionBuffer materialIndirectionBuffer;
+    MaterialTableBuffer materialTableBuffer;
     PointLightBuffer pointLightBuffer;
     IndirectCommandBuffer indirectBuffer;
 
@@ -68,7 +68,7 @@ void main()
     uint32 meshlet_index = uint32(metadata.meshletBufferOffset) + taskPayload.meshletIds[gl_WorkGroupID.x];
     Meshlet meshlet = meshletPages[metadata.meshletBufferPageId].meshlets[meshlet_index];
 
-    uint32 material_index = pcs.materialIndirectionBuffer.materials[metadata.materialIndirectionBufferOffset + uint32(meshlet.materialIndex)];
+    uint32 material_index = pcs.materialTableBuffer.materials[obj_data.materialTableOffset + uint32(meshlet.materialIndex)];
     Material material = pcs.materialBuffer.materials[material_index];
 
     if (thread_id == 0u)

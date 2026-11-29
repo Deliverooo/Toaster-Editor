@@ -22,7 +22,7 @@ layout (push_constant) uniform PushData
     MaterialBuffer materialBuffer;
     TransformDataBuffer transformBuffer;
     MeshMetadataBuffer meshMetadataBuffer;
-    MaterialIndirectionBuffer materialIndirectionBuffer;
+    MaterialTableBuffer materialTableBuffer;
     PointLightBuffer pointLightBuffer;
     uintptr indirectBuffer;
 

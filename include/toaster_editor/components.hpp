@@ -2,6 +2,7 @@
 
 #include <entt/entity/entity.hpp>
 
+#include "material_table.hpp"
 #include "asset/asset.hpp"
 #include "toast_math/math_vector.hpp"
 
@@ -15,21 +16,24 @@ namespace toaster::rnd
 
 namespace tste
 {
+	struct MaterialTableComponent
+	{
+		MaterialTable materialTable;
+	};
+
 	struct StaticMeshComponent
 	{
-		rnd::StaticMeshHandle mesh{nullptr};
+		StaticMeshAssetHandle staticMesh{nullptr};
 		bool                  visible{true};
 	};
 
 	struct TransformComponent
 	{
-		static constexpr uint32 max_dirty_frames{3u};
-
 		math::Float3 translation{0.0f, 0.0f, 0.0f};
 		math::Float4 orientation{g_XMIdentityR3.f};
 		math::Float3 scale{1.0f, 1.0f, 1.0f};
 
-		uint32 framesDirty{max_dirty_frames}; // This is here because it is useful to be set to 3 when calling the set functions
+		uint32 framesDirty{c_maxFramesInFlight}; // This is here because it is useful to be set to 3 when calling the set functions
 
 		[[nodiscard]] auto XM_CALLCONV getTransform() const -> math::Matrix
 		{
@@ -48,19 +52,19 @@ namespace tste
 		auto XM_CALLCONV setTranslation(math::FVector p_translation) -> void
 		{
 			XMStoreFloat3(&translation, p_translation);
-			framesDirty = max_dirty_frames;
+			framesDirty = c_maxFramesInFlight;
 		}
 
 		auto XM_CALLCONV setOrientation(math::FVector p_orientation) -> void
 		{
 			XMStoreFloat4(&orientation, p_orientation);
-			framesDirty = max_dirty_frames;
+			framesDirty = c_maxFramesInFlight;
 		}
 
 		auto XM_CALLCONV setScale(math::FVector p_scale) -> void
 		{
 			XMStoreFloat3(&scale, p_scale);
-			framesDirty = max_dirty_frames;
+			framesDirty = c_maxFramesInFlight;
 		}
 	};
 

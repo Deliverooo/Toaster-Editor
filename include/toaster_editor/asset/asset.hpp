@@ -2,6 +2,7 @@
 
 #include <random>
 #include <toast_render/material.hpp>
+#include <toast_render/mesh.hpp>
 #include <toast_lib/string.hpp>
 
 #include "../tste_common.hpp"
@@ -28,7 +29,8 @@ namespace tste
 		eTexture    = 0u,
 		eMaterial   = 1u,
 		eStaticMesh = 2u,
-		eMax        = 3u
+		ePrefab     = 3u,
+		eMax        = 4u
 	};
 
 	constexpr auto asset_type_to_string(EAssetType p_type) -> CString
@@ -38,7 +40,8 @@ namespace tste
 			case EAssetType::eTexture: return "Texture";
 			case EAssetType::eMaterial: return "Material";
 			case EAssetType::eStaticMesh: return "StaticMesh";
-			case EAssetType::eMax: return "???";
+			case EAssetType::ePrefab: return "Prefab";
+			case EAssetType::eMax: ;
 			default: return "???";
 		}
 	}
@@ -51,6 +54,8 @@ namespace tste
 			return EAssetType::eMaterial;
 		if (p_str == "StaticMesh")
 			return EAssetType::eStaticMesh;
+		if (p_str == "Prefab")
+			return EAssetType::ePrefab;
 
 		return EAssetType::eMax;
 	}
@@ -64,7 +69,6 @@ namespace tste
 		eFailed
 	};
 
-	struct TextureAsset;
 	TST_DECLARE_HANDLE(TextureAsset);
 
 	struct TextureAsset
@@ -79,18 +83,16 @@ namespace tste
 		uint32                  shaderReadHeapSlot{UINT32_MAX};
 	};
 
-	struct MaterialAsset;
 	TST_DECLARE_HANDLE(MaterialAsset);
 
 	// Used in the serialisation and deserialisation of materials, it is not stored anywhere in the assets
 	struct MaterialAssetData
 	{
+		rnd::PerMaterialTextureArray<AssetID> textureIds;
 		math::Float4                          albedoColour{1.0f, 1.0f, 1.0f, 1.0f};
 		float32                               roughness{0.0f};
 		float32                               metalness{0.0f};
-		bool                                  backfaceCulling{true};
-		bool                                  transparent{false};
-		rnd::PerMaterialTextureArray<AssetID> textureIds;
+		rnd::EMaterialFlags                   flags{0u};
 	};
 
 	struct MaterialAsset
@@ -102,5 +104,51 @@ namespace tste
 
 		rnd::MaterialHandle                              material{nullptr};
 		rnd::PerMaterialTextureArray<TextureAssetHandle> textureDeps{};
+	};
+
+	TST_DECLARE_HANDLE(StaticMeshAsset);
+
+	struct StaticMeshAsset
+	{
+		AssetID id{c_invalidAssetId};
+
+		uint32      refCount{0u};
+		EAssetState state{EAssetState::eUnloaded};
+
+		rnd::StaticMeshHandle       staticMesh{nullptr};
+		gpu::StateTrackerHandle     stateTracker{nullptr};
+		Vector<MaterialAssetHandle> materialDeps{};
+	};
+
+	enum class EPrefabNodeFlagBits : uint8 { eNone = 0u, eHasMesh = TST_BIT(0u), eHasPointLight = TST_BIT(1u) };
+	TST_SPECIALISE_FLAGS(EPrefabNodeFlagBits, EPrefabNodeFlags);
+
+	struct PrefabNode
+	{
+		String           name;
+		uint32           parentIndex{UINT32_MAX};
+		EPrefabNodeFlags flags{EPrefabNodeFlagBits::eNone};
+
+		math::Float3 translation{0.0f, 0.0f, 0.0f};
+		math::Float4 orientation{0.0f, 0.0f, 0.0f, 1.0f};
+		math::Float3 scale{1.0f, 1.0f, 1.0f};
+
+		AssetID         meshId{c_invalidAssetId};
+		Vector<AssetID> materialOverrides;
+
+		math::Float3 pointLightColour{1.0f, 1.0f, 1.0f};
+		float32      pointLightIntensity{1.0f};
+	};
+
+	TST_DECLARE_HANDLE(PrefabAsset);
+
+	struct PrefabAsset
+	{
+		AssetID id{c_invalidAssetId};
+
+		uint32      refCount{0u};
+		EAssetState state{EAssetState::eUnloaded};
+
+		Vector<PrefabNode> nodes;
 	};
 }

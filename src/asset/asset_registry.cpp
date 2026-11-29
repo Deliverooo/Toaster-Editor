@@ -1,7 +1,87 @@
 #include "toaster_editor/asset/asset_registry.hpp"
 
+#include <toast_lib/set.hpp>
+
+#include <fastgltf/core.hpp>
+
 namespace tste
 {
+	static auto _populate_gltf_sub_assets(const std::filesystem::path &p_absolute_path, PrefabImportSettings &p_import_settings) -> bool
+	{
+		fastgltf::Parser parser{};
+
+		auto data{fastgltf::GltfDataBuffer::FromPath(p_absolute_path)};
+		if (data.error() != fastgltf::Error::None)
+			return false;
+
+		auto expected{parser.loadGltf(data.get(), p_absolute_path.parent_path(), fastgltf::Options::None)};
+		if (expected.error() != fastgltf::Error::None)
+			return false;
+
+		auto &asset{expected.get()};
+
+		const auto find_existing_id{
+			[&](EAssetType p_type, uint32 p_index, StringView p_name) -> AssetID
+			{
+				for (const auto &sub_asset: p_import_settings.subAssets)
+				{
+					if (sub_asset.type == p_type && sub_asset.index == p_index && sub_asset.name == p_name && sub_asset.id != c_invalidAssetId)
+						return sub_asset.id;
+				}
+
+				for (const auto &sub_asset: p_import_settings.subAssets)
+				{
+					if (sub_asset.type == p_type && sub_asset.name == p_name && sub_asset.id != c_invalidAssetId)
+						return sub_asset.id;
+				}
+
+				return asset_id_generate();
+			}
+		};
+
+		Vector<SubAssetEntry> discovered;
+
+		UnorderedSet<uint32> non_srgb_images;
+		for (const auto &material: asset.materials)
+		{
+			if (material.normalTexture.has_value() && asset.textures[material.normalTexture->textureIndex].imageIndex.has_value())
+				non_srgb_images.insert(static_cast<uint32>(asset.textures[material.normalTexture->textureIndex].imageIndex.value()));
+			if (material.pbrData.metallicRoughnessTexture.has_value() && asset.textures[material.pbrData.metallicRoughnessTexture->textureIndex].imageIndex.has_value())
+				non_srgb_images.insert(static_cast<uint32>(asset.textures[material.pbrData.metallicRoughnessTexture->textureIndex].imageIndex.value()));
+		}
+
+		for (uint32 i{0u}; i < static_cast<uint32>(asset.images.size()); ++i)
+		{
+			if (std::holds_alternative<fastgltf::sources::URI>(asset.images[i].data))
+				continue;
+
+			const String name{asset.images[i].name.empty() ? String{std::format("Embedded_Texture_({})", i)} : String{asset.images[i].name}};
+			discovered.emplace_back(SubAssetEntry{
+										.name = name,
+										.index = i,
+										.type = EAssetType::eTexture,
+										.id = find_existing_id(EAssetType::eTexture, i, name),
+										.importSettings = TextureImportSettings{.srgb = !non_srgb_images.contains(i), .generateMips = false}
+									});
+		}
+
+		for (uint32 i{0u}; i < static_cast<uint32>(asset.materials.size()); ++i)
+		{
+			const String name{asset.materials[i].name.empty() ? String{std::format("Material_({})", i)} : String{asset.materials[i].name}};
+			discovered.emplace_back(SubAssetEntry{.name = name, .index = i, .type = EAssetType::eMaterial, .id = find_existing_id(EAssetType::eMaterial, i, name),});
+		}
+
+		for (uint32 i{0u}; i < static_cast<uint32>(asset.meshes.size()); ++i)
+		{
+			const String name{asset.meshes[i].name.empty() ? String{std::format("Mesh_({})", i)} : String{asset.meshes[i].name}};
+			discovered.emplace_back(SubAssetEntry{.name = name, .index = i, .type = EAssetType::eStaticMesh, .id = find_existing_id(EAssetType::eStaticMesh, i, name),});
+		}
+
+		p_import_settings.subAssets = std::move(discovered);
+
+		return true;
+	}
+
 	auto asset_registry_create(AssetRegistry &p_out_registry, const std::filesystem::path &p_root_dir) -> void
 	{
 		p_out_registry.rootDirectory = p_root_dir;
@@ -83,59 +163,118 @@ namespace tste
 
 	auto asset_registry_scan(AssetRegistry &p_registry) -> void
 	{
-		for (const auto &entry: std::filesystem::recursive_directory_iterator{p_registry.rootDirectory})
+		std::error_code error_code{};
+
+		// We cannot scan the asset registry if the root directory does not exist.
+		if (!std::filesystem::exists(p_registry.rootDirectory, error_code))
+			return;
+
+		// All of the .tmeta files whose source file does not exist.
+		Vector<std::filesystem::path> orphaned_metas;
+
+		// Verifies that there are no asset metadata files with the same asset id
+		UnorderedSet<AssetID> seen_ids;
+
+		for (const auto &entry: std::filesystem::recursive_directory_iterator{p_registry.rootDirectory, error_code})
 		{
-			if (!entry.is_regular_file())
+			if (!entry.is_regular_file(error_code))
 				continue;
 
-			const std::filesystem::path &path{entry.path()};
-			std::filesystem::path        extension{path.extension()};
+			const std::filesystem::path &absolute_path{entry.path()};
+			const std::filesystem::path  extension{absolute_path.extension()};
 			if (extension.empty())
 				continue;
 
 			if (extension == ".tmeta")
 			{
-				std::filesystem::path copy{path};
-				copy.replace_extension();
+				std::filesystem::path source_path{absolute_path};
+				// .tmeta will be appended onto whatever the source file's extension already is, so to get the source path, it is the meta path without the .tmeta
+				source_path.replace_extension();
 
-				if (!std::filesystem::exists(copy))
-				{
-					TST_ASSERT_MSG(false, ".tmeta file does not refer to an existing file!");
-
-					std::error_code error_code{};
-					std::filesystem::remove(path, error_code);
-				}
+				// If the metadata's corresponding source file does not exist, it is considered invalid.
+				if (!std::filesystem::exists(source_path, error_code))
+					orphaned_metas.push_back(absolute_path);
 
 				continue;
 			}
 
 			const EAssetType asset_type{asset_type_from_extension(extension.string())};
-
 			if (asset_type == EAssetType::eMax)
 				continue;
 
-			std::filesystem::path metadata_path{path};
-			metadata_path.replace_extension(extension.string() + ".tmeta");
+			const std::filesystem::path relative_path{absolute_path.lexically_relative(p_registry.rootDirectory)};
+			const AssetPathKey          path_key{asset_path_key_make(p_registry.rootDirectory, relative_path)};
+			const uint64                source_write_time{static_cast<uint64>(entry.last_write_time().time_since_epoch().count())};
 
-			if (std::filesystem::exists(metadata_path))
+			std::filesystem::path metadata_path{absolute_path};
+			metadata_path.concat(".tmeta");
+
+			AssetMetadata metadata{};
+
+			bool is_valid_metadata{false};
+			bool metadata_needs_resave{false};
+
+			if (std::filesystem::exists(metadata_path, error_code))
 			{
-				AssetMetadata metadata;
-				metadata.importSettings = asset_import_settings_default(asset_type);
-				asset_metadata_deserialise(metadata_path, metadata);
+				is_valid_metadata = asset_metadata_deserialise(metadata_path, metadata);
 
-				metadata.path            = path.lexically_relative(p_registry.rootDirectory);
-				metadata.sourceWriteTime = entry.last_write_time().time_since_epoch().count();
-
-				p_registry.idToMeta[metadata.id] = metadata;
-
-				const AssetPathKey key{asset_path_key_make(p_registry.rootDirectory, path)};
-				p_registry.pathKeyToId[key] = metadata.id;
+				if (is_valid_metadata && (metadata.id == c_invalidAssetId || seen_ids.contains(metadata.id)))
+				{
+					TST_ASSERT_MSG(false, "Asset metadata's id is duplicated in multiple files!");
+					metadata.id           = asset_id_generate();
+					metadata_needs_resave = true;
+				}
 			}
-			else
+
+			if (!is_valid_metadata)
 			{
-				AssetID new_id{asset_registry_register(p_registry, path.lexically_relative(p_registry.rootDirectory), asset_type)};
-				asset_metadata_serialise(metadata_path, p_registry.idToMeta.at(new_id));
+				metadata.id             = asset_id_generate();
+				metadata.type           = asset_type;
+				metadata.importSettings = asset_import_settings_default(asset_type);
+				metadata_needs_resave   = true;
+			}
+
+			metadata.path            = relative_path;
+			metadata.sourceWriteTime = source_write_time;
+
+			if (auto pis{std::get_if<PrefabImportSettings>(&metadata.importSettings)})
+			{
+				if (metadata_needs_resave || pis->subAssets.empty())
+				{
+					if (_populate_gltf_sub_assets(absolute_path, *pis))
+						metadata_needs_resave = true;
+				}
+			}
+
+			if (metadata_needs_resave)
+				asset_metadata_serialise(metadata_path, metadata);
+			if (std::filesystem::exists(metadata_path, error_code))
+				metadata.metaWriteTime = static_cast<uint64>(std::filesystem::last_write_time(metadata_path, error_code).time_since_epoch().count());
+
+			seen_ids.insert(metadata.id);
+			p_registry.idToMeta[metadata.id] = metadata;
+			p_registry.pathKeyToId[path_key] = metadata.id;
+
+			if (const auto pis{std::get_if<PrefabImportSettings>(&metadata.importSettings)})
+			{
+				for (const auto &sub_asset: pis->subAssets)
+				{
+					seen_ids.insert(sub_asset.id);
+					p_registry.idToMeta[sub_asset.id] = AssetMetadata{
+						.id = sub_asset.id,
+						.parentId = metadata.id,
+						.subAssetIndex = sub_asset.index,
+						.path = metadata.path,
+						.sourceWriteTime = metadata.sourceWriteTime,
+						.metaWriteTime = metadata.metaWriteTime,
+						.type = sub_asset.type,
+						.importSettings = asset_import_settings_default(sub_asset.type)
+					};
+				}
 			}
 		}
+
+		for (const auto &orphan: orphaned_metas)
+			std::filesystem::remove(orphan, error_code);
 	}
 }

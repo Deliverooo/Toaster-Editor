@@ -1,10 +1,9 @@
 #pragma once
 
-#include <toast_render/material.hpp>
-
 #include "application.hpp"
 #include "asset/editor_asset_manager.hpp"
 #include "editor_camera.hpp"
+#include "material_table.hpp"
 #include "shader_library.hpp"
 
 #include "scene.hpp"
@@ -16,11 +15,12 @@ namespace tste
 	{
 		gpu::CommandAllocatorHandle singleTimeCommandAllocator;
 
-		Samplers           samplers;
-		ShaderLibrary      shaderLib;
-		EnvironmentContext environmentCtx;
-		Scene              scene;
-		SceneRenderer      sceneRenderer;
+		Samplers             samplers;
+		ShaderLibrary        shaderLib;
+		EnvironmentContext   environmentCtx;
+		MaterialTableManager materialTableMngr;
+		Scene                scene;
+		SceneRenderer        sceneRenderer;
 
 		EditorAssetManager assetMngr;
 

@@ -13,19 +13,30 @@ namespace tste
 		bool generateMips{true};
 	};
 
-	struct StaticMeshImportSettings
+	using SubAssetImportSettings = std::variant<TextureImportSettings, std::monostate>;
+
+	struct SubAssetEntry
 	{
-		// TODO: Static mesh import settings
+		String                 name;
+		uint32                 index{0u};
+		EAssetType             type{EAssetType::eMax};
+		AssetID                id{c_invalidAssetId};
+		SubAssetImportSettings importSettings{};
 	};
 
-	using AssetImportSettings = std::variant<TextureImportSettings, StaticMeshImportSettings, std::monostate>;
+	struct PrefabImportSettings
+	{
+		Vector<SubAssetEntry> subAssets;
+	};
+
+	using AssetImportSettings = std::variant<TextureImportSettings, PrefabImportSettings, std::monostate>;
 
 	constexpr auto asset_import_settings_default(EAssetType p_type) -> AssetImportSettings
 	{
 		switch (p_type)
 		{
 			case EAssetType::eTexture: return TextureImportSettings{.generateMips = false};
-			case EAssetType::eStaticMesh: return StaticMeshImportSettings{};
+			case EAssetType::ePrefab: return PrefabImportSettings{};
 			case EAssetType::eMax: default: return std::monostate{};
 		}
 	}
@@ -33,6 +44,8 @@ namespace tste
 	struct AssetMetadata
 	{
 		AssetID               id{c_invalidAssetId};
+		AssetID               parentId{c_invalidAssetId};
+		uint32                subAssetIndex{UINT32_MAX};
 		std::filesystem::path path;                  // The relative path to the asset, not the .meta file
 		uint64                sourceWriteTime{0ull}; // The last write time to the asset file
 		uint64                metaWriteTime{0ull};   // The last write time to the .meta file

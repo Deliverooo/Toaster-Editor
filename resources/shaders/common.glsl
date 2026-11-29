@@ -77,7 +77,7 @@ layout (descriptor_heap, scalar) readonly buffer VertexBuffer { Vertex vertices[
 layout (descriptor_heap, scalar) readonly buffer MeshletBuffer { Meshlet meshlets[]; } meshletPages[];
 layout (descriptor_heap, scalar) readonly buffer MeshletVertexBuffer { uint32 vertices[]; } meshletVertexPages[];
 layout (descriptor_heap, scalar) readonly buffer MeshletTriangleBuffer { uint8 indices[]; } meshletTrianglePages[];
-layout (buffer_reference, scalar) readonly buffer MaterialIndirectionBuffer { uint32 materials[]; };
+layout (buffer_reference, scalar) readonly buffer MaterialTableBuffer { uint32 materials[]; };
 
 struct MeshMetadata
 {
@@ -89,7 +89,6 @@ struct MeshMetadata
     uint32 meshletBufferOffset;
     uint32 meshletVertexBufferOffset;
     uint32 meshletTriangleBufferOffset;
-    uint32 materialIndirectionBufferOffset;
 
     uint8 vertexBufferPageId;
     uint8 meshletBufferPageId;
@@ -113,6 +112,8 @@ struct ObjectData
 {
     uint32 meshId;
     uint32 transformId;
+    uint32 materialTableOffset;
+    uint32 materialCount;
 };
 
 layout (buffer_reference, scalar) readonly buffer ObjectDataBuffer { ObjectData data[]; };

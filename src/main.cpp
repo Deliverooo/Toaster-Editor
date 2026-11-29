@@ -2,8 +2,6 @@
 
 #include "toaster_editor/tste_layer.hpp"
 
-#include <iostream>
-
 #include <toast_os/console.hpp>
 #include <toast_os/entry_points.hpp>
 
@@ -19,27 +17,17 @@
 
 TST_OS_WINMAIN()
 {
-	#ifndef NDEBUG
-	os::output_console_create("Toaster Editor Debug Output");
-	#endif
+	os::OutputConsole output_console{};
+	os::output_console_create(output_console, L"Toaster Editor Debug Output");
 
 	Allocator allocator{};
-	allocator_create(allocator, +[](CString p_msg) -> void
-	{
-		TST_PERMA_ASSERT_MSG(false, p_msg);
-	});
+	allocator_create(allocator);
 
 	{
 		tste::Application app{};
 
 		// Create the GPU contexts
-		#ifndef NDEBUG
-		static constexpr bool c_enable_debug_info{false};
-		#else
-		static constexpr bool c_enable_debug_info{false};
-		#endif
-
-		app.gpuCtx    = gpu::gpu_ctx_create(gpu::GPUContextDesc{c_enable_debug_info, true, tste::c_maxFramesInFlight});
+		app.gpuCtx    = gpu::gpu_ctx_create(gpu::GPUContextDesc{TSTE_DEBUG, true, tste::c_maxFramesInFlight});
 		app.frameCtx  = gpu::frame_ctx_create(app.gpuCtx, gpu::FrameContextDesc{.maxFramesInFlight = tste::c_maxFramesInFlight});
 		app.allocCtx  = gpu::allocation_ctx_create();
 		app.uploadCtx = gpu::upload_ctx_create(app.gpuCtx, app.allocCtx, gpu::UploadContextDesc{.maxAllocationCommandLists = 2u});
@@ -211,9 +199,7 @@ TST_OS_WINMAIN()
 
 	allocator_destroy(allocator);
 
-	#ifndef NDEBUG
-	os::output_console_destroy();
-	#endif
+	os::output_console_destroy(output_console);
 
 	return 0;
 }

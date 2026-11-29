@@ -14,7 +14,48 @@ namespace tste
 		"}}\n"
 	};
 
-	static constexpr CString c_staticMeshMetadataTemplate{c_defaultMetadataTemplate};
+	static constexpr CString c_prefabMetadataHeaderTemplate{"{{\n" "\t\"version\": 1,\n" "\t\"id\": \"0x{:016x}\",\n" "\t\"type\": \"{}\",\n" "\t\"subAssets\": [\n"};
+
+	static constexpr CString c_subAssetEntryTemplate{"\t\t{{ \"index\": {}, \"type\": \"{}\", \"name\": \"{}\", \"id\": \"0x{:016x}\" }}{}\n"};
+
+	static auto _escape_json_string(StringView p_str) -> String
+	{
+		String out;
+		out.reserve(p_str.size());
+		for (const char c: p_str)
+		{
+			switch (c)
+			{
+				case '"': out += "\\\"";
+					break;
+				case '\\': out += "\\\\";
+					break;
+				case '\n': out += "\\n";
+					break;
+				case '\r': out += "\\r";
+					break;
+				case '\t': out += "\\t";
+					break;
+				default: out.push_back(c);
+					break;
+			}
+		}
+		return out;
+	}
+
+	static auto _parse_hex_id(StringView p_str, AssetID &p_out_id) -> bool
+	{
+		if (p_str.size() != 18ull || !p_str.starts_with("0x"))
+			return false;
+
+		AssetID    id{c_invalidAssetId};
+		const auto [ptr, ec]{std::from_chars(p_str.data() + 2ull, p_str.data() + p_str.size(), id, 16)};
+		if (ec != std::errc{})
+			return false;
+
+		p_out_id = id;
+		return true;
+	}
 
 	auto asset_metadata_serialise(const std::filesystem::path &p_dst_path, const AssetMetadata &p_metadata) -> bool
 	{
@@ -24,8 +65,21 @@ namespace tste
 
 		if (const auto tis{std::get_if<TextureImportSettings>(&p_metadata.importSettings)})
 			std::print(out_file, c_textureMetadataTemplate, p_metadata.id, asset_type_to_string(p_metadata.type), tis->srgb, tis->generateMips);
-		else if (const auto smis{std::get_if<StaticMeshImportSettings>(&p_metadata.importSettings)})
-			std::print(out_file, c_staticMeshMetadataTemplate, p_metadata.id, asset_type_to_string(p_metadata.type));
+		else if (const auto pis{std::get_if<PrefabImportSettings>(&p_metadata.importSettings)})
+		{
+			std::print(out_file, c_prefabMetadataHeaderTemplate, p_metadata.id, asset_type_to_string(p_metadata.type));
+
+			for (uint64 i{0u}; i < pis->subAssets.size(); ++i)
+			{
+				const SubAssetEntry &entry{pis->subAssets[i]};
+				const CString        comma{(i + 1u < pis->subAssets.size()) ? "," : ""};
+				const String         escaped_name{_escape_json_string(entry.name)};
+
+				std::print(out_file, c_subAssetEntryTemplate, entry.index, asset_type_to_string(entry.type), escaped_name, entry.id, comma);
+			}
+
+			std::print(out_file, "\t]\n}}\n");
+		}
 		else
 			std::print(out_file, c_defaultMetadataTemplate, p_metadata.id, asset_type_to_string(p_metadata.type));
 
@@ -51,9 +105,8 @@ namespace tste
 		if (doc["id"].get_string().get(id_str) != simdjson::SUCCESS)
 			return false;
 
-		AssetID                      id{c_invalidAssetId};
-		const std::from_chars_result res{std::from_chars(id_str.data() + 2ull, id_str.data() + id_str.size(), id, 16)};
-		if (res.ec != std::errc{})
+		AssetID id{c_invalidAssetId};
+		if (!_parse_hex_id(id_str, id))
 			return false;
 
 		StringView type_str;
@@ -76,9 +129,40 @@ namespace tste
 				if (import_obj["genMips"].get_bool().get(b) == simdjson::SUCCESS)
 					tis->generateMips = b;
 			}
-			else if (const auto smis{std::get_if<StaticMeshImportSettings>(&p_out_metadata.importSettings)})
+		}
+
+		if (auto *pis{std::get_if<PrefabImportSettings>(&p_out_metadata.importSettings)})
+		{
+			simdjson::ondemand::array sub_assets_arr;
+			if (doc["subAssets"].get_array().get(sub_assets_arr) == simdjson::SUCCESS)
 			{
-				// TODO: Static mesh import settings
+				for (auto elem: sub_assets_arr)
+				{
+					simdjson::ondemand::object entry_obj;
+					if (elem.get_object().get(entry_obj) != simdjson::SUCCESS)
+						continue;
+
+					SubAssetEntry entry{};
+
+					uint64 idx{0ull};
+					if (entry_obj["index"].get_uint64().get(idx) == simdjson::SUCCESS)
+						entry.index = static_cast<uint32>(idx);
+
+					StringView sub_type_str;
+					if (entry_obj["type"].get_string().get(sub_type_str) == simdjson::SUCCESS)
+						entry.type = asset_type_from_string(sub_type_str);
+
+					StringView name_str;
+					if (entry_obj["name"].get_string().get(name_str) == simdjson::SUCCESS)
+						entry.name = String{name_str};
+
+					StringView sub_id_str;
+					if (entry_obj["id"].get_string().get(sub_id_str) == simdjson::SUCCESS)
+						_parse_hex_id(sub_id_str, entry.id);
+
+					if (entry.id != c_invalidAssetId && entry.type != EAssetType::eMax)
+						pis->subAssets.push_back(std::move(entry));
+				}
 			}
 		}
 

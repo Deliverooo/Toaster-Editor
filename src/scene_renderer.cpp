@@ -7,6 +7,7 @@
 #include <toast_render/mesh.hpp>
 
 #include "toaster_editor/components.hpp"
+#include "toaster_editor/asset/editor_asset_manager.hpp"
 
 namespace tste
 {
@@ -222,17 +223,19 @@ namespace tste
 		p_out_active_object_count = 0u;
 
 		auto       mapped_object_data{static_cast<ObjectData *>(gpu::buffer_get_mapped_data(gpu_ctx, obj_data_buffer))};
-		const auto view{p_scene_renderer.scene->registry.view<StaticMeshComponent, GPUTransformComponent>()};
-		view.each([p_execution_info, &p_out_active_object_count, mapped_object_data](const StaticMeshComponent &p_smc, const GPUTransformComponent &p_gpu_tc) -> void
+		const auto view{p_scene_renderer.scene->registry.view<StaticMeshComponent, MaterialTableComponent, GPUTransformComponent>()};
+		view.each([p_execution_info, &p_out_active_object_count, mapped_object_data](const StaticMeshComponent &  p_smc, const MaterialTableComponent &p_mtc,
+																					 const GPUTransformComponent &p_gpu_tc) -> void
 		{
-			const rnd::StaticMesh *mesh{rnd::static_mesh_try_get(p_execution_info.meshManager, p_smc.mesh)};
-			TST_ASSERT(p_gpu_tc.transformId != UINT32_MAX);
+			const StaticMeshAsset *static_mesh{static_mesh_asset_get(*p_execution_info.assetMngr, p_smc.staticMesh)};
 
-			if (mesh && p_smc.visible /*&& gpu::state_tracker_is_ready(upload_ctx, mesh->stateTracker) */)
+			if (p_smc.visible && static_mesh && static_mesh->state == EAssetState::eReady)
 			{
 				auto &obj_data{mapped_object_data[p_out_active_object_count]};
-				obj_data.meshId      = p_smc.mesh.getId();
-				obj_data.transformId = p_gpu_tc.transformId;
+				obj_data.meshId              = static_mesh->staticMesh.getId();
+				obj_data.transformId         = p_gpu_tc.transformId;
+				obj_data.materialTableOffset = p_mtc.materialTable.allocationOffset;
+				obj_data.materialCount       = p_mtc.materialTable.materials.size();
 				++p_out_active_object_count;
 			}
 		});
@@ -255,7 +258,7 @@ namespace tste
 		push_data.cameraBuffer       = p_execution_info.cameraBufferAddress;
 		push_data.objectDataBuffer   = gpu::buffer_get_address(gpu_ctx, obj_data_buffer);
 		push_data.transformBuffer    = p_execution_info.transformBufferAddress;
-		push_data.meshMetadataBuffer = rnd::mesh_mngr_get_mesh_metadata_buffer_address(p_execution_info.meshManager);
+		push_data.meshMetadataBuffer = p_execution_info.meshMetadataBufferAddress;
 		push_data.indirectBuffer     = gpu::buffer_get_address(gpu_ctx, indirect_buffer);
 		push_data.countBuffer        = gpu::buffer_get_address(gpu_ctx, count_buffer);
 		push_data.activeObjectCount  = p_out_active_object_count;
@@ -316,7 +319,7 @@ namespace tste
 			uintptr materialBuffer;
 			uintptr transformBuffer;
 			uintptr meshMetadataBuffer;
-			uintptr materialIndirectionBuffer;
+			uintptr materialTableBuffer;
 
 			uintptr pointLightBuffer;
 			uintptr indirectBuffer;
@@ -332,14 +335,14 @@ namespace tste
 		};
 
 		PushData push_data{};
-		push_data.cameraBuffer              = p_execution_info.cameraBufferAddress;
-		push_data.objectDataBuffer          = gpu::buffer_get_address(gpu_ctx, p_scene_renderer.objectDataBuffers[frame_index]);
-		push_data.materialBuffer            = p_execution_info.materialBufferAddress;
-		push_data.transformBuffer           = p_execution_info.transformBufferAddress;
-		push_data.meshMetadataBuffer        = p_execution_info.meshMetadataBufferAddress;
-		push_data.materialIndirectionBuffer = p_execution_info.materialIndirectionBufferAddress;
-		push_data.indirectBuffer            = gpu::buffer_get_address(gpu_ctx, p_scene_renderer.indirectBuffers[frame_index]);
-		push_data.isTransparentPass         = false;
+		push_data.cameraBuffer        = p_execution_info.cameraBufferAddress;
+		push_data.objectDataBuffer    = gpu::buffer_get_address(gpu_ctx, p_scene_renderer.objectDataBuffers[frame_index]);
+		push_data.materialBuffer      = p_execution_info.materialBufferAddress;
+		push_data.transformBuffer     = p_execution_info.transformBufferAddress;
+		push_data.meshMetadataBuffer  = p_execution_info.meshMetadataBufferAddress;
+		push_data.materialTableBuffer = p_execution_info.materialTableBufferAddress;
+		push_data.indirectBuffer      = gpu::buffer_get_address(gpu_ctx, p_scene_renderer.indirectBuffers[frame_index]);
+		push_data.isTransparentPass   = false;
 
 		gpu::cmd_push_data(gpu_ctx, p_execution_info.cmd, push_data);
 
@@ -405,7 +408,7 @@ namespace tste
 			uintptr materialBuffer;
 			uintptr transformBuffer;
 			uintptr meshMetadataBuffer;
-			uintptr materialIndirectionBuffer;
+			uintptr materialTableBuffer;
 			uintptr pointLightBuffer;
 			uintptr indirectBuffer;
 
@@ -424,7 +427,7 @@ namespace tste
 		push_data.materialBuffer               = p_execution_info.materialBufferAddress;
 		push_data.transformBuffer              = p_execution_info.transformBufferAddress;
 		push_data.meshMetadataBuffer           = p_execution_info.meshMetadataBufferAddress;
-		push_data.materialIndirectionBuffer    = p_execution_info.materialIndirectionBufferAddress;
+		push_data.materialTableBuffer          = p_execution_info.materialTableBufferAddress;
 		push_data.pointLightBuffer             = p_execution_info.pointLightBufferAddress;
 		push_data.indirectBuffer               = gpu::buffer_get_address(gpu_ctx, p_scene_renderer.indirectBuffers[frame_index]);
 		push_data.diffuseIrradianceMapHeapSlot = environment.shaderReadHeapSlots[EEnvironmentMapType::eDiffuseIrradiance];
@@ -494,7 +497,7 @@ namespace tste
 				uintptr materialBuffer;
 				uintptr transformBuffer;
 				uintptr meshMetadataBuffer;
-				uintptr materialIndirectionBuffer;
+				uintptr materialTableBuffer;
 				uintptr pointLightBuffer;
 				uintptr indirectBuffer;
 
@@ -513,7 +516,7 @@ namespace tste
 			push_data.materialBuffer               = p_execution_info.materialBufferAddress;
 			push_data.transformBuffer              = p_execution_info.transformBufferAddress;
 			push_data.meshMetadataBuffer           = p_execution_info.meshMetadataBufferAddress;
-			push_data.materialIndirectionBuffer    = p_execution_info.materialIndirectionBufferAddress;
+			push_data.materialTableBuffer          = p_execution_info.materialTableBufferAddress;
 			push_data.pointLightBuffer             = p_execution_info.pointLightBufferAddress;
 			push_data.indirectBuffer               = gpu::buffer_get_address(gpu_ctx, p_scene_renderer.indirectBuffers[frame_index]);
 			push_data.diffuseIrradianceMapHeapSlot = environment.shaderReadHeapSlots[EEnvironmentMapType::eDiffuseIrradiance];

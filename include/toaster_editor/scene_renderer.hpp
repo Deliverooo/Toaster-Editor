@@ -14,12 +14,15 @@ namespace toaster::rnd
 
 namespace tste
 {
+	struct EditorAssetManager;
 	struct ShaderLibrary;
 
 	struct ObjectData
 	{
 		uint32 meshId;
 		uint32 transformId;
+		uint32 materialTableOffset;
+		uint32 materialCount;
 	};
 
 	struct DrawMeshTasksIndirectCountCommand
@@ -97,8 +100,9 @@ namespace tste
 	{
 		uintptr cameraBufferAddress;
 		uintptr transformBufferAddress;
+		uintptr meshMetadataBufferAddress;
 
-		const rnd::MeshManager *meshManager;
+		const EditorAssetManager *assetMngr;
 
 		uint32                 frameIndex;
 		gpu::CommandListHandle cmd;
@@ -115,7 +119,7 @@ namespace tste
 		uintptr transformBufferAddress;
 		uintptr materialBufferAddress;
 		uintptr meshMetadataBufferAddress;
-		uintptr materialIndirectionBufferAddress;
+		uintptr materialTableBufferAddress;
 
 		uint32                 frameIndex;
 		gpu::CommandListHandle cmd;
@@ -133,7 +137,7 @@ namespace tste
 		uintptr transformBufferAddress;
 		uintptr materialBufferAddress;
 		uintptr meshMetadataBufferAddress;
-		uintptr materialIndirectionBufferAddress;
+		uintptr materialTableBufferAddress;
 		uintptr pointLightBufferAddress;
 
 		uint32                 frameIndex;
@@ -151,7 +155,7 @@ namespace tste
 		uintptr transformBufferAddress;
 		uintptr materialBufferAddress;
 		uintptr meshMetadataBufferAddress;
-		uintptr materialIndirectionBufferAddress;
+		uintptr materialTableBufferAddress;
 		uintptr pointLightBufferAddress;
 
 		uint32                 frameIndex;

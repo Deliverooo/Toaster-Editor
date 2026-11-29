@@ -16,6 +16,8 @@ set(CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO "${CMAKE_RUNTIME_OUTPUT_DIRECT
 
 project(ToasterEditor VERSION 1.0.0)
 
+add_compile_definitions("$<$<CONFIG:Debug>:TSTE_DEBUG=1>" "$<$<CONFIG:Release>:TSTE_DEBUG=0>")
+
 set(CXX_FLAGS)
 
 if (MSVC)
@@ -26,6 +28,7 @@ if (MSVC)
 endif ()
 
 set(CMAKE_CXX_FLAGS ${CXX_FLAGS})
+
 
 # We need glslangValidator for shader compilation
 find_package(Vulkan REQUIRED COMPONENTS glslangValidator)
@@ -43,6 +46,7 @@ set(SRC
 		src/samplers.cpp
 		src/editor_camera.cpp
 		src/light_environment.cpp
+		src/material_table.cpp
 		src/asset/asset_metadata.cpp
 		src/asset/asset_registry.cpp
 		src/asset/editor_asset_manager.cpp
