@@ -15,6 +15,9 @@ namespace tste
 	{
 		gpu::CommandAllocatorHandle singleTimeCommandAllocator;
 
+		gpu::TextureHandle colourRenderTarget;
+		uint32             colourRenderTargetHeapSlot;
+
 		Samplers             samplers;
 		ShaderLibrary        shaderLib;
 		EnvironmentContext   environmentCtx;
@@ -31,6 +34,8 @@ namespace tste
 		MaterialAssetHandle defaultMaterial;
 
 		entt::entity testEntity;
+
+		math::UInt2 viewportSize;
 	};
 
 	auto tste_init(Application &p_app, TSTELayer &p_layer) -> void;

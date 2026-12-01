@@ -52,6 +52,7 @@ namespace tste
 
 	struct SceneRenderer
 	{
+		TST_DEPENDS(gpu::FrameContext*, frameCtx);
 		TST_DEPENDS(Scene*, scene);
 		TST_DEPENDS(ShaderLibrary *, shaderLib);
 		TST_DEPENDS(Samplers*, samplers);
@@ -76,7 +77,7 @@ namespace tste
 		math::UInt2 initialSize{1920u, 1080u};
 	};
 
-	auto scene_renderer_create(SceneRenderer &          p_out_scene_renderer, Scene &p_scene, ShaderLibrary &p_shader_lib, Samplers &p_samplers,
+	auto scene_renderer_create(SceneRenderer &p_out_scene_renderer, gpu::FrameContext *p_frame_ctx, Scene &p_scene, ShaderLibrary &p_shader_lib, Samplers &p_samplers,
 							   const SceneRendererDesc &p_desc) -> void;
 	auto scene_renderer_destroy(SceneRenderer &p_scene_renderer) -> void;
 	auto scene_renderer_on_resize(SceneRenderer &p_scene_renderer, math::UInt2 p_new_size) -> void;

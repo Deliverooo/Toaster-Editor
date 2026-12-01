@@ -1,4 +1,7 @@
 #include "toaster_editor/scene_renderer.hpp"
+
+#include <toast_gpu/frame.hpp>
+
 #include "toaster_editor/shader_library.hpp"
 
 #include <toast_gpu/upload.hpp>
@@ -11,9 +14,10 @@
 
 namespace tste
 {
-	auto scene_renderer_create(SceneRenderer &          p_out_scene_renderer, Scene &p_scene, ShaderLibrary &p_shader_lib, Samplers &p_samplers,
+	auto scene_renderer_create(SceneRenderer &p_out_scene_renderer, gpu::FrameContext *p_frame_ctx, Scene &p_scene, ShaderLibrary &p_shader_lib, Samplers &p_samplers,
 							   const SceneRendererDesc &p_desc) -> void
 	{
+		p_out_scene_renderer.frameCtx       = p_frame_ctx;
 		p_out_scene_renderer.scene          = &p_scene;
 		p_out_scene_renderer.shaderLib      = &p_shader_lib;
 		p_out_scene_renderer.samplers       = &p_samplers;
@@ -88,7 +92,8 @@ namespace tste
 
 	auto scene_renderer_on_resize(SceneRenderer &p_scene_renderer, math::UInt2 p_new_size) -> void
 	{
-		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->environmentCtx->gpuCtx};
+		gpu::GPUContext *  gpu_ctx{p_scene_renderer.scene->environmentCtx->gpuCtx};
+		gpu::FrameContext *frame_ctx{p_scene_renderer.frameCtx};
 
 		p_scene_renderer.renderAreaSize = p_new_size;
 
@@ -98,17 +103,18 @@ namespace tste
 		{
 			p_scene_renderer.oitBufferSize = oit_buffer_size;
 
-			gpu::buffer_destroy_n(gpu_ctx, p_scene_renderer.oitBuffers);
+			gpu::defer_buffer_deletion_n(frame_ctx, p_scene_renderer.oitBuffers);
 
-			gpu::BufferDesc oit_buffer_desc{};
-			oit_buffer_desc.size       = p_scene_renderer.oitBufferSize;
-			oit_buffer_desc.usage      = gpu::EBufferUsageFlagBits::eStorageBuffer | gpu::EBufferUsageFlagBits::eTransferDst;
-			oit_buffer_desc.memoryType = gpu::EMemoryType::eDeviceLocal;
+			const gpu::BufferDesc oit_buffer_desc{
+				.size = p_scene_renderer.oitBufferSize,
+				.usage = gpu::EBufferUsageFlagBits::eStorageBuffer | gpu::EBufferUsageFlagBits::eTransferDst,
+				.memoryType = gpu::EMemoryType::eDeviceLocal
+			};
 
 			gpu::buffer_create_n(gpu_ctx, oit_buffer_desc, p_scene_renderer.oitBuffers);
 		}
 
-		gpu::texture_destroy_n(gpu_ctx, p_scene_renderer.attachments);
+		gpu::defer_texture_deletion_n(frame_ctx, p_scene_renderer.attachments);
 
 		EArray<gpu::TextureDesc, SceneRenderer::EAttachmentType, SceneRenderer::EAttachmentType::eMax> attachment_descs;
 
@@ -125,6 +131,9 @@ namespace tste
 		msaa_colour_desc.sampleCount = gpu::ESampleCount::e1;
 
 		gpu::texture_create_n(gpu_ctx, attachment_descs, p_scene_renderer.attachments);
+
+		gpu::defer_texture_heap_slot_freeing_n(frame_ctx, p_scene_renderer.scene->environmentCtx->resourceHeap, p_scene_renderer.colourAttachmentHeapSlot);
+		p_scene_renderer.colourAttachmentHeapSlot = gpu::resource_descriptor_heap_alloc_texture_slot(gpu_ctx, p_scene_renderer.scene->environmentCtx->resourceHeap);
 
 		gpu::resource_descriptor_heap_write_texture(gpu_ctx, p_scene_renderer.scene->environmentCtx->resourceHeap, p_scene_renderer.colourAttachmentHeapSlot,
 													p_scene_renderer.attachments[SceneRenderer::EAttachmentType::eColour], false);

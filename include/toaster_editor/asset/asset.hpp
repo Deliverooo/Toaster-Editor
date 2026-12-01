@@ -69,7 +69,7 @@ namespace tste
 		eFailed
 	};
 
-	TST_DECLARE_HANDLE(TextureAsset);
+	TST_DECLARE_HANDLE(TextureAsset, );
 
 	struct TextureAsset
 	{
@@ -83,7 +83,7 @@ namespace tste
 		uint32                  shaderReadHeapSlot{UINT32_MAX};
 	};
 
-	TST_DECLARE_HANDLE(MaterialAsset);
+	TST_DECLARE_HANDLE(MaterialAsset, );
 
 	// Used in the serialisation and deserialisation of materials, it is not stored anywhere in the assets
 	struct MaterialAssetData
@@ -106,7 +106,7 @@ namespace tste
 		rnd::PerMaterialTextureArray<TextureAssetHandle> textureDeps{};
 	};
 
-	TST_DECLARE_HANDLE(StaticMeshAsset);
+	TST_DECLARE_HANDLE(StaticMeshAsset, );
 
 	struct StaticMeshAsset
 	{
@@ -140,7 +140,7 @@ namespace tste
 		float32      pointLightIntensity{1.0f};
 	};
 
-	TST_DECLARE_HANDLE(PrefabAsset);
+	TST_DECLARE_HANDLE(PrefabAsset, );
 
 	struct PrefabAsset
 	{

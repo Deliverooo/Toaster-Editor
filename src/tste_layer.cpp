@@ -4,10 +4,10 @@
 #include <toast_gpu/allocation.hpp>
 #include <toast_gpu/upload.hpp>
 
-#include <print>
-
 #include <backends/imgui_impl_toaster.h>
 #include <backends/imgui_impl_glfw.h>
+
+#include "toaster_editor/ui/ui_core.hpp"
 
 #include <GLFW/glfw3.h>
 #define GLFW_EXPOSE_NATIVE_WIN32
@@ -32,6 +32,22 @@ namespace tste
 {
 	auto tste_init(Application &p_app, TSTELayer &p_layer) -> void
 	{
+		// const math::UInt2 window_size{knl::window_get_size(p_app.window)};
+
+		constexpr gpu::TextureDesc colour_render_target_desc{
+			.extent = {1280u, 720u, 1u},
+			.mipCount = 1u,
+			.layerCount = 1u,
+			.type = gpu::ETextureType::e2D,
+			.sampleCount = gpu::ESampleCount::e1,
+			.format = gpu::EFormat::eR8G8B8A8Srgb,
+			.usage = gpu::ETextureUsageFlagBits::eColourAttachment | gpu::ETextureUsageFlagBits::eSampled
+		};
+
+		p_layer.colourRenderTarget         = gpu::texture_create(p_app.gpuCtx, colour_render_target_desc);
+		p_layer.colourRenderTargetHeapSlot = gpu::resource_descriptor_heap_alloc_texture_slot(p_app.gpuCtx, p_app.resourceHeap);
+		gpu::resource_descriptor_heap_write_texture(p_app.gpuCtx, p_app.resourceHeap, p_layer.colourRenderTargetHeapSlot, p_layer.colourRenderTarget, false);
+
 		samplers_create(p_layer.samplers, p_app.gpuCtx, p_app.samplerHeap);
 
 		p_layer.singleTimeCommandAllocator = gpu::cmd_allocator_create(p_app.gpuCtx, gpu::EQueueType::eGraphics);
@@ -43,8 +59,7 @@ namespace tste
 
 		scene_create(p_layer.scene, p_layer.environmentCtx, "Test_Scene");
 
-		const math::UInt2 window_size{knl::window_get_size(p_app.window)};
-		scene_renderer_create(p_layer.sceneRenderer, p_layer.scene, p_layer.shaderLib, p_layer.samplers, {.initialSize = window_size});
+		scene_renderer_create(p_layer.sceneRenderer, p_app.frameCtx, p_layer.scene, p_layer.shaderLib, p_layer.samplers, {.initialSize = {1280u, 720u}});
 
 		asset_mngr_create(p_layer.assetMngr, EditorAssetManagerDesc{
 							  .materialMngr = p_app.materialMngr,
@@ -59,7 +74,7 @@ namespace tste
 
 		#pragma region camera
 
-		p_layer.editorCamera = EditorCamera{90.0f, knl::window_get_aspect_ratio(p_app.window), 0.1f, 1000.0f};
+		p_layer.editorCamera = EditorCamera{90.0f, 1280.0f / 720.0f, 0.1f, 1000.0f};
 
 		constexpr gpu::BufferDesc camera_buffer_desc{
 			.size = sizeof(CameraCB),
@@ -71,7 +86,7 @@ namespace tste
 
 		#pragma endregion
 
-		(void) ImGui::CreateContext();
+		(void) ig::CreateContext();
 		ImGui_ImplToaster_InitInfo imgui_toaster_init_info{
 			.gpuCtx = p_app.gpuCtx,
 			.uploadCtx = p_app.uploadCtx,
@@ -83,44 +98,6 @@ namespace tste
 		ImGui_ImplGlfw_InitForVulkan(p_app.window.window, true);
 
 		asset_registry_scan(p_layer.assetMngr.registry);
-
-		AssetID             material_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "materials/Test_Material.tmat")};
-		MaterialAssetHandle material_asset{material_asset_load(p_layer.assetMngr, material_id)};
-
-		// AssetID            texture_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "textures/faces/0019.png")};
-		// TextureAssetHandle texture_asset{texture_asset_load(p_layer.assetMngr, texture_id)};
-
-		// material_asset_set_texture(p_layer.assetMngr, material_asset, texture_asset, rnd::EMaterialTextureType::eAlbedoMap);
-
-		// texture_asset_release(p_layer.assetMngr, texture_asset);
-		p_layer.defaultMaterial = material_asset;
-
-		AssetID prefab_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "meshes/Orbo_Geo.gltf")};
-
-		const auto sub_assets{prefab_asset_get_sub_assets(p_layer.assetMngr, prefab_id)};
-
-		const AssetID         asset_id{(*sub_assets)[2u].id};
-		StaticMeshAssetHandle static_mesh_handle{static_mesh_asset_load(p_layer.assetMngr, asset_id)};
-
-		const StaticMeshAsset *static_mesh{static_mesh_asset_get(p_layer.assetMngr, static_mesh_handle)};
-
-		// auto &scene_registry{p_layer.scene.registry};
-		// p_layer.testEntity = scene_registry.create();
-		//
-		// auto &mtc{scene_registry.emplace<MaterialTableComponent>(p_layer.testEntity)};
-		// material_table_create(p_layer.materialTableMngr, static_mesh->materialDeps.size(), mtc.materialTable);
-		// material_table_set_materials(mtc.materialTable, p_layer.assetMngr, static_mesh->materialDeps);
-		//
-		// auto &smc{scene_registry.emplace<StaticMeshComponent>(p_layer.testEntity)};
-		// smc.staticMesh = static_mesh_handle;
-		//
-		// auto &gpu_tc{scene_registry.emplace<GPUTransformComponent>(p_layer.testEntity)};
-		// gpu_tc.transformId = rnd::transform_create(p_app.transformMngr);
-		//
-		// auto &tc{scene_registry.emplace<TransformComponent>(p_layer.testEntity)};
-		// const std::filesystem::path mesh_path{R"(C:\Users\Oliver\Downloads\main_sponza\main_sponza\NewSponza_Main_glTF_003.gltf)"};
-		// p_layer.testEntity = load_gltf_scene_entity(p_app, p_layer, mesh_path);
-		// texture_asset_reimport(p_layer.assetMngr, texture_id);
 	}
 
 	auto tste_destroy(Application &p_app, TSTELayer &p_layer) -> void
@@ -129,7 +106,7 @@ namespace tste
 
 		ImGui_ImplToaster_Shutdown();
 		ImGui_ImplGlfw_Shutdown();
-		ImGui::DestroyContext();
+		ig::DestroyContext();
 
 		gpu::buffer_destroy_n(p_app.gpuCtx, p_layer.cameraUBOs);
 
@@ -146,6 +123,9 @@ namespace tste
 		gpu::cmd_allocator_destroy(p_app.gpuCtx, p_layer.singleTimeCommandAllocator);
 
 		samplers_destroy(p_layer.samplers);
+
+		gpu::texture_destroy(p_app.gpuCtx, p_layer.colourRenderTarget);
+		gpu::resource_descriptor_heap_free_texture_slot(p_app.gpuCtx, p_app.resourceHeap, p_layer.colourRenderTargetHeapSlot);
 	}
 
 	auto tste_on_update(Application &p_app, TSTELayer &p_layer, float32 p_dt) -> void
@@ -174,17 +154,86 @@ namespace tste
 
 		ImGui_ImplToaster_NewFrame();
 		ImGui_ImplGlfw_NewFrame();
-		ImGui::NewFrame();
+		ig::NewFrame();
 
 		{
+			static bool               p_open          = true;
+			static bool               opt_fullscreen  = true;
+			static ImGuiDockNodeFlags dockspace_flags = ImGuiDockNodeFlags_None;
+
+			ImGuiWindowFlags window_flags = ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoDocking;
+			if (opt_fullscreen)
+			{
+				const ImGuiViewport *viewport = ig::GetMainViewport();
+				ig::SetNextWindowPos(viewport->WorkPos);
+				ig::SetNextWindowSize(viewport->WorkSize);
+				ig::SetNextWindowViewport(viewport->ID);
+				ig::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+				ig::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+				window_flags |= ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove;
+				window_flags |= ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus;
+			}
+			else
+			{
+				dockspace_flags &= ~ImGuiDockNodeFlags_PassthruCentralNode;
+			}
+
+			if (dockspace_flags & ImGuiDockNodeFlags_PassthruCentralNode)
+				window_flags |= ImGuiWindowFlags_NoBackground;
+
+			ig::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0.0f, 0.0f});
+			ig::Begin("DockSpace", &p_open, window_flags);
+			ig::PopStyleVar();
+
+			if (opt_fullscreen)
+				ig::PopStyleVar(2);
+
+			ig::Begin("Viewport");
+
+			const ImVec2      im_viewport_size{ig::GetWindowSize()};
+			const math::UInt2 viewport_size{static_cast<uint32>(im_viewport_size.x), static_cast<uint32>(im_viewport_size.y)};
+
+			const bool valid_viewport_size{viewport_size.x > 0u && viewport_size.y > 0u};
+			const bool viewport_size_changed{p_layer.viewportSize.x != viewport_size.x || p_layer.viewportSize.y != viewport_size.y};
+			if (valid_viewport_size && viewport_size_changed)
+			{
+				scene_renderer_on_resize(p_layer.sceneRenderer, viewport_size);
+				p_layer.editorCamera.onResize(im_viewport_size.y / im_viewport_size.x);
+
+				gpu::defer_texture_deletion_n(p_app.frameCtx, p_layer.colourRenderTarget);
+
+				const gpu::TextureDesc colour_render_target_desc{
+					.extent = {viewport_size.x, viewport_size.y, 1u},
+					.mipCount = 1u,
+					.layerCount = 1u,
+					.type = gpu::ETextureType::e2D,
+					.sampleCount = gpu::ESampleCount::e1,
+					.format = gpu::EFormat::eR8G8B8A8Srgb,
+					.usage = gpu::ETextureUsageFlagBits::eColourAttachment | gpu::ETextureUsageFlagBits::eSampled
+				};
+				p_layer.colourRenderTarget = gpu::texture_create(p_app.gpuCtx, colour_render_target_desc);
+
+				gpu::defer_texture_heap_slot_freeing_n(p_app.frameCtx, p_app.resourceHeap, p_layer.colourRenderTargetHeapSlot);
+				p_layer.colourRenderTargetHeapSlot = gpu::resource_descriptor_heap_alloc_texture_slot(p_app.gpuCtx, p_app.resourceHeap);
+				gpu::resource_descriptor_heap_write_texture(p_app.gpuCtx, p_app.resourceHeap, p_layer.colourRenderTargetHeapSlot, p_layer.colourRenderTarget, false);
+			}
+
+			p_layer.viewportSize = viewport_size;
+
+			// Render the texture to the ImGui viewport
+			if (valid_viewport_size)
+				ig::Image(p_layer.colourRenderTargetHeapSlot, im_viewport_size);
+
+			ig::End(); // Viewport
+
+			ig::End(); // Dockspace
 		}
 
-		ImGui::Render();
+		ig::Render();
 
 		#pragma endregion
 
-		const uint32             frame_index{p_app.frameIndex};
-		const gpu::TextureHandle swapchain_target{p_app.window.currentTexture};
+		const uint32 frame_index{p_app.frameIndex};
 
 		#pragma region camera buffers
 
@@ -245,7 +294,7 @@ namespace tste
 		scene_renderer_setup_render_state(p_layer.sceneRenderer, p_cmd);
 
 		scene_renderer_execute_skybox_pass(p_layer.sceneRenderer, SkyboxPassExecutionInfo{
-											   .targetColourAttachment = swapchain_target,
+											   .targetColourAttachment = p_layer.colourRenderTarget,
 											   .cameraBufferAddress = camera_buffer_address,
 											   .frameIndex = frame_index,
 											   .cmd = p_cmd
@@ -304,31 +353,29 @@ namespace tste
 		scene_renderer_execute_OIT_resolve_pass(p_layer.sceneRenderer, OITResolvePassExecutionInfo{.frameIndex = frame_index, .cmd = p_cmd});
 
 		scene_renderer_execute_composite_pass(p_layer.sceneRenderer, CompositePassExecutionInfo{
-												  .targetColourAttachment = swapchain_target,
+												  .targetColourAttachment = p_layer.colourRenderTarget,
 												  .frameIndex = frame_index,
 												  .cmd = p_cmd
 											  });
 
-		{
-			const gpu::RenderingInfo rendering_info{
-				.renderArea = knl::window_get_size(p_app.window),
-				.colourAttachments = {
-					gpu::RenderingAttachmentInfo{
-						.clearValue = gpu::ClearColourValue{1.0f, 0.0f, 1.0f, 1.0f},
-						.renderTarget = swapchain_target,
-						.resolveTarget = nullptr,
-						.usageOp = gpu::EAttachmentUsageOP::eLoadStore,
-						.resolveMode = gpu::EAttachmentResolveMode::eNone
-					}
+		const gpu::TextureHandle swapchain_target{p_app.window.currentTexture};
+
+		const gpu::RenderingInfo rendering_info{
+			.renderArea = knl::window_get_size(p_app.window),
+			.colourAttachments = {
+				gpu::RenderingAttachmentInfo{
+					.clearValue = gpu::ClearColourValue{1.0f, 0.0f, 1.0f, 1.0f},
+					.renderTarget = swapchain_target,
+					.resolveTarget = nullptr,
+					.usageOp = gpu::EAttachmentUsageOP::eClearStore,
+					.resolveMode = gpu::EAttachmentResolveMode::eNone
 				}
-			};
+			}
+		};
 
-			gpu::cmd_begin_rendering(p_app.gpuCtx, p_cmd, rendering_info);
-
-			ImGui_ImplToaster_RenderDrawData(ImGui::GetDrawData(), p_cmd);
-
-			gpu::cmd_end_rendering(p_app.gpuCtx, p_cmd);
-		}
+		gpu::cmd_begin_rendering(p_app.gpuCtx, p_cmd, rendering_info);
+		ImGui_ImplToaster_RenderDrawData(ig::GetDrawData(), p_cmd);
+		gpu::cmd_end_rendering(p_app.gpuCtx, p_cmd);
 	}
 
 	auto tste_on_event(Application &p_app, TSTELayer &p_layer, knl::Event &p_event) -> void
@@ -354,21 +401,16 @@ namespace tste
 			return false;
 		});
 
-		ed.dispatch<knl::WindowResizeEvent>([&p_layer](knl::WindowResizeEvent &p_e)-> bool
+		ed.dispatch<knl::WindowResizeEvent>([](knl::WindowResizeEvent &p_e)-> bool
 		{
-			const math::UInt2 size{p_e.getSize()};
-			if (size.x > 0u && size.y > 0u)
-			{
-				scene_renderer_on_resize(p_layer.sceneRenderer, size);
-				p_layer.editorCamera.onResize(p_e.getAspectRatio());
-			}
-
 			return true;
 		});
 
 		ed.dispatch<knl::WindowFileDropEvent>([&p_layer](knl::WindowFileDropEvent &p_e)-> bool
 		{
 			const Vector<String> &paths{p_e.getFilepaths()};
+
+			// TODO: Drag and drop
 
 			return true;
 		});
