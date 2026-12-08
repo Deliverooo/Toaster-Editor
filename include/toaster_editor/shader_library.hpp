@@ -1,6 +1,7 @@
 #pragma once
 
 #include <toast_gpu/fwd.hpp>
+#include <toast_math/math_vector.hpp>
 
 #include "tste_common.hpp"
 
@@ -26,6 +27,57 @@ namespace tste
 		eStaticMeshTransparentPS        = 7u,
 		eMax                            = 8u
 	};
+
+	#pragma region push datas
+
+	struct EquirectangularToCubemapPushData
+	{
+		uint32 inEquirectangularMapSlot;
+		uint32 outCubemapSlot;
+		uint32 samplerSlot;
+	};
+
+	struct DiffuseIrradianceConvolutionPushData
+	{
+		uint32 environmentMapSlot;
+		uint32 diffuseIrradianceMapSlot;
+		uint32 samplerSlot;
+	};
+
+	struct ObjectCullingPushData
+	{
+		uintptr cameraBuffer;
+		uintptr objectDataBuffer;
+		uintptr transformBuffer;
+		uintptr meshMetadataBuffer;
+		uintptr indirectBuffer;
+		uintptr countBuffer;
+
+		uint32 activeObjectCount;
+	};
+
+	struct StaticMeshPushData
+	{
+		uintptr camera;
+		uintptr objectBuffer;
+		uintptr materialBuffer;
+		uintptr transformBuffer;
+		uintptr meshMetadataBuffer;
+		uintptr materialTableBuffer;
+		uintptr pointLightBuffer;
+		uintptr indirectBuffer;
+
+		uintptr      oitStorage;
+		math::Float2 screenResolution;
+
+		uint32 diffuseIrradianceMapHeapSlot;
+		uint32 samplerId;
+
+		uint32 isTransparentPass;
+		uint32 activePointLightCount;
+	};
+
+	#pragma endregion
 
 	// Represents all the shaders ever needed by OEX. Loaded once at startup
 	struct ShaderLibrary

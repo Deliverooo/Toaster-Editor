@@ -23,7 +23,6 @@
 #include <toast_render/transform.hpp>
 
 #include "toaster_editor/components.hpp"
-#include "toaster_editor/environment.hpp"
 
 #undef min
 #undef max
@@ -32,8 +31,6 @@ namespace tste
 {
 	auto tste_init(Application &p_app, TSTELayer &p_layer) -> void
 	{
-		// const math::UInt2 window_size{knl::window_get_size(p_app.window)};
-
 		constexpr gpu::TextureDesc colour_render_target_desc{
 			.extent = {1280u, 720u, 1u},
 			.mipCount = 1u,
@@ -50,18 +47,15 @@ namespace tste
 
 		samplers_create(p_layer.samplers, p_app.gpuCtx, p_app.samplerHeap);
 
-		p_layer.singleTimeCommandAllocator = gpu::cmd_allocator_create(p_app.gpuCtx, gpu::EQueueType::eGraphics);
+		p_layer.singleTimeCommandAllocator = gpu::cmd_allocator_get_or_create(p_app.gpuCtx, gpu::EQueueType::eGraphics);
 
 		shader_library_create(p_layer.shaderLib, p_app.gpuCtx);
-		environment_ctx_create(p_layer.environmentCtx, p_app.gpuCtx, p_app.uploadCtx, p_app.resourceHeap);
 
 		material_table_mngr_create(p_layer.materialTableMngr, p_app.gpuCtx, p_app.allocCtx);
 
-		scene_create(p_layer.scene, p_layer.environmentCtx, "Test_Scene");
-
-		scene_renderer_create(p_layer.sceneRenderer, p_app.frameCtx, p_layer.scene, p_layer.shaderLib, p_layer.samplers, {.initialSize = {1280u, 720u}});
-
 		asset_mngr_create(p_layer.assetMngr, EditorAssetManagerDesc{
+							  .samplers = &p_layer.samplers,
+							  .shaderLib = &p_layer.shaderLib,
 							  .materialMngr = p_app.materialMngr,
 							  .meshMngr = p_app.meshMngr,
 							  .gpuCtx = p_app.gpuCtx,
@@ -69,9 +63,13 @@ namespace tste
 							  .uploadCtx = p_app.uploadCtx,
 							  .frameCtx = p_app.frameCtx,
 							  .resourceHeap = p_app.resourceHeap,
+							  .samplerHeap = p_app.samplerHeap,
 							  .cacheDirectory = "C:/ToasterEngine/Test/cache"
 						  }, "C:/ToasterEngine/Test/assets");
 
+		scene_create(p_layer.scene, p_layer.assetMngr, "Test_Scene");
+
+		scene_renderer_create(p_layer.sceneRenderer, p_app.frameCtx, p_layer.scene, p_layer.shaderLib, p_layer.samplers, {.initialSize = {1280u, 720u}});
 		#pragma region camera
 
 		p_layer.editorCamera = EditorCamera{90.0f, 1280.0f / 720.0f, 0.1f, 1000.0f};
@@ -98,10 +96,20 @@ namespace tste
 		ImGui_ImplGlfw_InitForVulkan(p_app.window.window, true);
 
 		asset_registry_scan(p_layer.assetMngr.registry);
+
+		AssetID                environment_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "environments/overcast_soil_puresky_2k.hdr")};
+		EnvironmentAssetHandle environment_asset{environment_asset_load(p_layer.assetMngr, environment_asset_id)};
+		scene_set_environment(p_layer.scene, environment_asset);
+		environment_asset_release(p_layer.assetMngr, environment_asset);
+
+		AssetID texture_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "textures/olive_delights.jpg")};
+		p_layer.testTexture = texture_asset_load(p_layer.assetMngr, texture_asset_id);
 	}
 
 	auto tste_destroy(Application &p_app, TSTELayer &p_layer) -> void
 	{
+		texture_asset_release(p_layer.assetMngr, p_layer.testTexture);
+
 		material_asset_release(p_layer.assetMngr, p_layer.defaultMaterial);
 
 		ImGui_ImplToaster_Shutdown();
@@ -110,15 +118,14 @@ namespace tste
 
 		gpu::buffer_destroy_n(p_app.gpuCtx, p_layer.cameraUBOs);
 
-		asset_mngr_destroy(p_layer.assetMngr);
-
 		scene_renderer_destroy(p_layer.sceneRenderer);
 		scene_destroy(p_layer.scene);
 
-		shader_library_destroy(p_layer.shaderLib, p_app.gpuCtx);
+		asset_mngr_destroy(p_layer.assetMngr);
 
 		material_table_mngr_destroy(p_layer.materialTableMngr);
-		environment_ctx_destroy(p_layer.environmentCtx);
+
+		shader_library_destroy(p_layer.shaderLib, p_app.gpuCtx);
 
 		gpu::cmd_allocator_destroy(p_app.gpuCtx, p_layer.singleTimeCommandAllocator);
 
@@ -222,9 +229,21 @@ namespace tste
 
 			// Render the texture to the ImGui viewport
 			if (valid_viewport_size)
+			{
 				ig::Image(p_layer.colourRenderTargetHeapSlot, im_viewport_size);
+			}
 
 			ig::End(); // Viewport
+
+			ig::Begin("Test");
+
+			const TextureAsset *texture_asset{texture_asset_get(p_layer.assetMngr, p_layer.testTexture)};
+			if (texture_asset)
+			{
+				ig::Image(texture_asset->shaderReadHeapSlot, {500, 500});
+			}
+
+			ig::End();
 
 			ig::End(); // Dockspace
 		}
@@ -289,8 +308,6 @@ namespace tste
 		const uintptr mesh_metadata_buffer_address{rnd::mesh_mngr_get_mesh_metadata_buffer_address(p_app.meshMngr)};
 		const uintptr material_table_buffer_address{material_table_mngr_get_material_table_buffer_address(p_layer.materialTableMngr)};
 
-		Environment &environment{p_layer.environmentCtx.environments[p_layer.environmentCtx.defaultEnvironment]};
-
 		scene_renderer_setup_render_state(p_layer.sceneRenderer, p_cmd);
 
 		scene_renderer_execute_skybox_pass(p_layer.sceneRenderer, SkyboxPassExecutionInfo{
@@ -322,7 +339,6 @@ namespace tste
 											  });
 
 		const uintptr point_light_buffer_address{p_layer.scene.lightEnvironment.pointLightBDAs[frame_index]};
-		const uint32  diffuse_irradiance_map_heap_slot{environment.shaderReadHeapSlots[EEnvironmentMapType::eDiffuseIrradiance]};
 
 		scene_renderer_execute_opaque_geometry_pass(p_layer.sceneRenderer, GeometryPassExecutionInfo{
 														.cameraBufferAddress = camera_buffer_address,

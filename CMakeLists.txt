@@ -42,7 +42,6 @@ set(SRC
 		src/scene.cpp
 		src/shader_library.cpp
 		src/scene_renderer.cpp
-		src/environment.cpp
 		src/samplers.cpp
 		src/editor_camera.cpp
 		src/light_environment.cpp
@@ -142,6 +141,7 @@ target_link_libraries(toaster_editor PRIVATE
 		simdjson::simdjson
 		fastgltf::fastgltf
 		meshoptimizer
+		ktx
 		EnTT::EnTT
 		glfw
 		Toaster::stb

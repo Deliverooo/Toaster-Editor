@@ -1,27 +1,30 @@
 #include "toaster_editor/scene.hpp"
+#include "toaster_editor/asset/editor_asset_manager.hpp"
 
 namespace tste
 {
-	auto scene_create(Scene &p_out_scene, EnvironmentContext &p_environment_ctx, StringView p_name) -> void
+	auto scene_create(Scene &p_out_scene, EditorAssetManager &p_asset_mngr, StringView p_name) -> void
 	{
-		p_out_scene.environmentCtx = &p_environment_ctx;
+		p_out_scene.assetMngr = &p_asset_mngr;
 
 		p_out_scene.name               = p_name;
-		p_out_scene.currentEnvironment = p_environment_ctx.defaultEnvironment;
+		p_out_scene.currentEnvironment = p_asset_mngr.builtinAssets.defaultEnvironment;
+		environment_asset_acquire(p_asset_mngr, p_out_scene.currentEnvironment);
 
-		light_env_create(p_out_scene.lightEnvironment, p_environment_ctx.gpuCtx);
+		light_env_create(p_out_scene.lightEnvironment, p_asset_mngr.desc.gpuCtx);
 	}
 
 	auto scene_destroy(Scene &p_scene) -> void
 	{
-		if (p_scene.currentEnvironment.valid() && p_scene.currentEnvironment != p_scene.environmentCtx->defaultEnvironment)
-			environment_destroy(*p_scene.environmentCtx, p_scene.currentEnvironment);
+		environment_asset_release(*p_scene.assetMngr, p_scene.currentEnvironment);
 
-		light_env_destroy(p_scene.lightEnvironment, p_scene.environmentCtx->gpuCtx);
+		light_env_destroy(p_scene.lightEnvironment, p_scene.assetMngr->desc.gpuCtx);
 	}
 
-	auto scene_set_environment(Scene &p_scene, EnvironmentHandle p_environment) -> void
+	auto scene_set_environment(Scene &p_scene, EnvironmentAssetHandle p_environment) -> void
 	{
+		environment_asset_release(*p_scene.assetMngr, p_scene.currentEnvironment);
+		environment_asset_acquire(*p_scene.assetMngr, p_environment);
 		p_scene.currentEnvironment = p_environment;
 	}
 }

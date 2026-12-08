@@ -20,6 +20,8 @@ namespace tste
 		eStaticMesh = TSTE_UINT32_STR('T', 'S', 'M', 'H'),
 		// TPRB
 		ePrefab = TSTE_UINT32_STR('T', 'P', 'R', 'B'),
+		// TENV
+		eEnvironment = TSTE_UINT32_STR('T', 'E', 'N', 'V')
 	};
 
 	#pragma pack(push, 1)
@@ -36,13 +38,10 @@ namespace tste
 
 	struct ToastedTextureHeader
 	{
-		math::UInt2  extent{0u, 0u};
-		uint32       mipLevels{1u};
-		gpu::EFormat format{gpu::EFormat::eUndefined};
-		uint64       pixelDataSize{0ull}; // Size of the actual pixel data
+		uint64 ktxPayloadSize{0ull}; // All of the texture data (extent, format ...) is included in here in the KTX 2.0 format
 	};
 
-	static_assert(sizeof(ToastedTextureHeader) == 21u);
+	static_assert(sizeof(ToastedTextureHeader) == 8u);
 
 	struct ToastedMaterialHeader
 	{
@@ -93,7 +92,54 @@ namespace tste
 
 	static_assert(sizeof(ToastedPrefabNode) == 77u);
 
+	struct ToastedEnvironmentHeader
+	{
+		uint64 skyboxPayloadSize{0ull};
+		uint64 diffuseIrradiancePayloadSize{0ull};
+	};
+
+	static_assert(sizeof(ToastedEnvironmentHeader) == 16u);
+
 	#pragma pack(pop)
+
+	#pragma region payloads
+
+	struct DecodedTexturePayload
+	{
+		uint8 *ktxData{nullptr}; // This data is in the KTX 2.0 format
+		uint64 ktxDataSize{0ull};
+	};
+
+	struct DecodedMaterialPayload
+	{
+		MaterialAssetData assetData{};
+	};
+
+	struct DecodedStaticMeshPayload
+	{
+		Vector<rnd::MeshVertex> vertices;
+		Vector<rnd::Meshlet>    meshlets;
+		Vector<uint32>          meshletVertices;
+		Vector<uint8>           meshletTriangles;
+		Vector<AssetID>         materialIds;
+		math::Float4            boundingSphere{0.0f, 0.0f, 0.0f, 1.0f};
+	};
+
+	struct DecodedPrefabPayload
+	{
+		Vector<PrefabNode> nodes;
+	};
+
+	struct DecodedEnvironmentPayload
+	{
+		uint8 *skyboxData{nullptr}; // This data is in the KTX 2.0 format
+		uint64 skyboxDataSize{0ull};
+
+		uint8 *diffuseIrradianceData{nullptr}; // This data is in the KTX 2.0 format
+		uint64 diffuseIrradianceDataSize{0ull};
+	};
+
+	#pragma endregion
 
 	auto ddc_hash_metadata(const AssetMetadata &p_metadata) -> uint64;
 
@@ -105,23 +151,18 @@ namespace tste
 	// May free unused space, but next time the editor starts up, all resources will have to be loaded from source, so it will take a long time...
 	auto ddc_invalidate_all(const std::filesystem::path &p_cache_dir) -> bool;
 
-	struct DecodedTexturePayload;
-
 	auto texture_binary_serialise(const std::filesystem::path &p_dst_path, AssetID p_id, const DecodedTexturePayload &p_payload) -> bool;
 	auto texture_binary_deserialise(const std::filesystem::path &p_src_path, DecodedTexturePayload &p_out_payload) -> bool;
-
-	struct DecodedMaterialPayload;
 
 	auto material_binary_serialise(const std::filesystem::path &p_dst_path, AssetID p_id, const DecodedMaterialPayload &p_payload) -> bool;
 	auto material_binary_deserialise(const std::filesystem::path &p_src_path, DecodedMaterialPayload &p_out_payload) -> bool;
 
-	struct DecodedStaticMeshPayload;
-
 	auto static_mesh_binary_serialise(const std::filesystem::path &p_dst_path, AssetID p_id, const DecodedStaticMeshPayload &p_payload) -> bool;
 	auto static_mesh_binary_deserialise(const std::filesystem::path &p_src_path, DecodedStaticMeshPayload &p_out_payload) -> bool;
 
-	struct DecodedPrefabPayload;
-
 	auto prefab_binary_serialise(const std::filesystem::path &p_dst_path, AssetID p_id, const DecodedPrefabPayload &p_payload) -> bool;
 	auto prefab_binary_deserialise(const std::filesystem::path &p_src_path, DecodedPrefabPayload &p_out_payload) -> bool;
+
+	auto environment_binary_serialise(const std::filesystem::path &p_dst_path, AssetID p_id, const DecodedEnvironmentPayload &p_payload) -> bool;
+	auto environment_binary_deserialise(const std::filesystem::path &p_src_path, DecodedEnvironmentPayload &p_out_payload) -> bool;
 }

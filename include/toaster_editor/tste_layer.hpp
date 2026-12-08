@@ -20,7 +20,6 @@ namespace tste
 
 		Samplers             samplers;
 		ShaderLibrary        shaderLib;
-		EnvironmentContext   environmentCtx;
 		MaterialTableManager materialTableMngr;
 		Scene                scene;
 		SceneRenderer        sceneRenderer;
@@ -34,6 +33,8 @@ namespace tste
 		MaterialAssetHandle defaultMaterial;
 
 		entt::entity testEntity;
+
+		TextureAssetHandle testTexture;
 
 		math::UInt2 viewportSize;
 	};

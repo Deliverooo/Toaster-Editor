@@ -21,7 +21,7 @@ namespace tste
 		uint32                 index{0u};
 		EAssetType             type{EAssetType::eMax};
 		AssetID                id{c_invalidAssetId};
-		SubAssetImportSettings importSettings{};
+		SubAssetImportSettings importSettings{}; // TODO: Sub asset import settings
 	};
 
 	struct PrefabImportSettings
@@ -29,7 +29,13 @@ namespace tste
 		Vector<SubAssetEntry> subAssets;
 	};
 
-	using AssetImportSettings = std::variant<TextureImportSettings, PrefabImportSettings, std::monostate>;
+	struct EnvironmentImportSettings
+	{
+		uint32 skyboxResolution{2048u};
+		uint32 diffuseIrradianceResolution{32u};
+	};
+
+	using AssetImportSettings = std::variant<TextureImportSettings, PrefabImportSettings, EnvironmentImportSettings, std::monostate>;
 
 	constexpr auto asset_import_settings_default(EAssetType p_type) -> AssetImportSettings
 	{
@@ -37,6 +43,7 @@ namespace tste
 		{
 			case EAssetType::eTexture: return TextureImportSettings{.generateMips = false};
 			case EAssetType::ePrefab: return PrefabImportSettings{};
+			case EAssetType::eEnvironment: return EnvironmentImportSettings{};
 			case EAssetType::eMax: default: return std::monostate{};
 		}
 	}

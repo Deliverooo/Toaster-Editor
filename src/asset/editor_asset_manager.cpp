@@ -1,14 +1,19 @@
 #include "toaster_editor/asset/editor_asset_manager.hpp"
 #include "toaster_editor/asset/ddc.hpp"
+#include "toaster_editor/shader_library.hpp"
 
 #include <execution>
 #include <print>
 #include <fstream>
+
 #include <toast_gpu/api.hpp>
 #include <toast_gpu/frame.hpp>
 #include <toast_gpu/upload.hpp>
 
+#include <toast_lib/buffer.hpp>
+
 #include <stb/stb_image.h>
+#include <ktx.h>
 
 #include <simdjson.h>
 
@@ -17,6 +22,10 @@
 #include <fastgltf/tools.hpp>
 
 #include <meshoptimizer.h>
+
+#include <stdatomic.h>
+
+#include "toaster_editor/samplers.hpp"
 
 namespace fastgltf
 {
@@ -58,25 +67,76 @@ namespace tste
 		"\t\t\"roughnessMap\": \"0x{:016x}\",\n" "\t\t\"metalnessMap\": \"0x{:016x}\"\n" "\t}}\n" "}}\n",
 	};
 
-	auto _decode_texture_from_disk(const std::filesystem::path &p_path, const TextureImportSettings &p_import_settings, DecodedTexturePayload *p_payload) -> bool
+	static auto _decode_texture_from_disk(const std::filesystem::path &p_path, const TextureImportSettings &p_import_settings, DecodedTexturePayload *p_payload) -> bool
 	{
 		int32 width{0};
 		int32 height{0};
 		int32 num_channels{0};
 
-		uint8 *data{stbi_load(p_path.string().c_str(), &width, &height, &num_channels, 4)};
-		if (!data)
+		uint8 *pixel_data{stbi_load(p_path.string().c_str(), &width, &height, &num_channels, STBI_rgb_alpha)};
+		if (!pixel_data)
 			return false;
 
-		const uint64 buffer_size{width * height * sizeof(uint32)};
-		p_payload->pixelData.resize(buffer_size);
-		std::memcpy(p_payload->pixelData.data(), data, buffer_size);
+		if (width == 0 || height == 0)
+		{
+			stbi_image_free(pixel_data);
+			return false;
+		}
 
-		p_payload->format    = p_import_settings.srgb ? gpu::EFormat::eR8G8B8A8Srgb : gpu::EFormat::eR8G8B8A8Unorm;
-		p_payload->extent    = {static_cast<uint32>(width), static_cast<uint32>(height)};
-		p_payload->mipLevels = p_import_settings.generateMips ? static_cast<uint32>(std::floor(std::log2(std::max(width, height)))) + 1u : 1u;
+		// TODO: Generate mips
+		const uint32 mip_levels{1u};
 
-		stbi_image_free(data);
+		const gpu::EFormat format{p_import_settings.srgb ? gpu::EFormat::eR8G8B8A8Srgb : gpu::EFormat::eR8G8B8A8Unorm};
+		const uint32       vk_format{gpu::vk_format_from_format(format)};
+
+		ktxTextureCreateInfo ktx_texture_create_info{
+			.vkFormat = vk_format,
+			.baseWidth = static_cast<uint32>(width),
+			.baseHeight = static_cast<uint32>(height),
+			.baseDepth = 1u,
+			.numDimensions = 2u,
+			.numLevels = mip_levels,
+			.numLayers = 1u,
+			.numFaces = 1u,
+			.isArray = false,
+			.generateMipmaps = false
+		};
+
+		ktxTexture2 *    ktx_texture{nullptr};
+		ktx_error_code_e error_code{ktxTexture2_Create(&ktx_texture_create_info, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &ktx_texture)};
+		if (error_code != KTX_SUCCESS)
+		{
+			stbi_image_free(pixel_data);
+			return false;
+		}
+
+		const uint64 image_size{static_cast<uint64>(width) * static_cast<uint64>(height) * sizeof(uint32)};
+		error_code = ktxTexture_SetImageFromMemory(ktxTexture(ktx_texture), 0, 0, 0, pixel_data, image_size);
+		if (error_code != KTX_SUCCESS)
+		{
+			stbi_image_free(pixel_data);
+			ktxTexture_Destroy(ktxTexture(ktx_texture));
+			return false;
+		}
+
+		stbi_image_free(pixel_data);
+
+		// TODO: Allow import settings to dictate compression properties
+		error_code = ktxTexture2_CompressBasis(ktx_texture, 128u);
+		if (error_code != KTX_SUCCESS)
+		{
+			ktxTexture_Destroy(ktxTexture(ktx_texture));
+			return false;
+		}
+
+		error_code = ktxTexture2_WriteToMemory(ktx_texture, &p_payload->ktxData, &p_payload->ktxDataSize);
+		if (error_code != KTX_SUCCESS)
+		{
+			ktxTexture_Destroy(ktxTexture(ktx_texture));
+			return false;
+		}
+
+		ktxTexture_Destroy(ktxTexture(ktx_texture));
 
 		return true;
 	}
@@ -372,7 +432,7 @@ namespace tste
 					   [&](const fastgltf::sources::Array &p_array) -> void
 					   {
 						   pixels = stbi_load_from_memory(reinterpret_cast<const uint8 *>(p_array.bytes.data()), static_cast<int32>(p_array.bytes.size()), &width,
-														  &height, &num_channels, 4);
+														  &height, &num_channels, STBI_rgb_alpha);
 					   },
 					   [&](const fastgltf::sources::BufferView &p_array) -> void
 					   {
@@ -386,12 +446,12 @@ namespace tste
 										  [&](const fastgltf::sources::Array &array) -> void
 										  {
 											  pixels = stbi_load_from_memory(reinterpret_cast<const uint8 *>(array.bytes.data() + buffer_view.byteOffset),
-																			 static_cast<int32>(buffer_view.byteLength), &width, &height, &num_channels, 4);
+																			 static_cast<int32>(buffer_view.byteLength), &width, &height, &num_channels, STBI_rgb_alpha);
 										  },
 										  [&](const fastgltf::sources::ByteView &byteView) -> void
 										  {
 											  pixels = stbi_load_from_memory(reinterpret_cast<const uint8 *>(byteView.bytes.data() + buffer_view.byteOffset),
-																			 static_cast<int32>(buffer_view.byteLength), &width, &height, &num_channels, 4);
+																			 static_cast<int32>(buffer_view.byteLength), &width, &height, &num_channels, STBI_rgb_alpha);
 										  }
 									  }, buffer.data);
 					   }
@@ -403,15 +463,60 @@ namespace tste
 			return false;
 		}
 
-		const uint64 buffer_size{width * height * sizeof(uint32)};
-		p_payload->pixelData.resize(buffer_size);
-		std::memcpy(p_payload->pixelData.data(), pixels, buffer_size);
+		// TODO: Generate mips
+		const uint32 mip_levels{1u};
 
-		p_payload->extent    = {static_cast<uint32>(width), static_cast<uint32>(height)};
-		p_payload->format    = p_import_settings.srgb ? gpu::EFormat::eR8G8B8A8Srgb : gpu::EFormat::eR8G8B8A8Unorm;
-		p_payload->mipLevels = p_import_settings.generateMips ? static_cast<uint32>(std::floor(std::log2(std::max(width, height)))) + 1u : 1u;
+		const gpu::EFormat format{p_import_settings.srgb ? gpu::EFormat::eR8G8B8A8Srgb : gpu::EFormat::eR8G8B8A8Unorm};
+		const uint32       vk_format{gpu::vk_format_from_format(format)};
+
+		ktxTextureCreateInfo ktx_texture_create_info{
+			.vkFormat = vk_format,
+			.baseWidth = static_cast<uint32>(width),
+			.baseHeight = static_cast<uint32>(height),
+			.baseDepth = 1u,
+			.numDimensions = 2u,
+			.numLevels = mip_levels,
+			.numLayers = 1u,
+			.numFaces = 1u,
+			.isArray = false,
+			.generateMipmaps = false
+		};
+
+		ktxTexture2 *    ktx_texture{nullptr};
+		ktx_error_code_e error_code{ktxTexture2_Create(&ktx_texture_create_info, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &ktx_texture)};
+		if (error_code != KTX_SUCCESS)
+		{
+			stbi_image_free(pixels);
+			return false;
+		}
+
+		const uint64 image_size{static_cast<uint64>(width) * static_cast<uint64>(height) * sizeof(uint32)};
+		error_code = ktxTexture_SetImageFromMemory(ktxTexture(ktx_texture), 0, 0, 0, pixels, image_size);
+		if (error_code != KTX_SUCCESS)
+		{
+			stbi_image_free(pixels);
+			ktxTexture_Destroy(ktxTexture(ktx_texture));
+			return false;
+		}
 
 		stbi_image_free(pixels);
+
+		// TODO: Allow import settings to dictate compression properties
+		error_code = ktxTexture2_CompressBasis(ktx_texture, 128u);
+		if (error_code != KTX_SUCCESS)
+		{
+			ktxTexture_Destroy(ktxTexture(ktx_texture));
+			return false;
+		}
+
+		error_code = ktxTexture2_WriteToMemory(ktx_texture, &p_payload->ktxData, &p_payload->ktxDataSize);
+		if (error_code != KTX_SUCCESS)
+		{
+			ktxTexture_Destroy(ktxTexture(ktx_texture));
+			return false;
+		}
+
+		ktxTexture_Destroy(ktxTexture(ktx_texture));
 
 		return true;
 	}
@@ -701,6 +806,349 @@ namespace tste
 		return success;
 	}
 
+	auto _create_equirectangular_map(CString p_path, gpu::GPUContext *p_gpu_ctx, gpu::UploadContext *p_upload_ctx, gpu::ResourceDescriptorHeapHandle p_resource_heap,
+									 gpu::TextureHandle &p_out_equirectangular_texture, uint32 &p_out_equirectangular_shader_read_heap_slot,
+									 gpu::StateTrackerHandle &p_out_equirectangular_state_tracker) -> bool
+	{
+		int32 width{0};
+		int32 height{0};
+		int32 num_channels{0};
+
+		TST_PERMA_ASSERT_MSG(stbi_is_hdr(p_path), "Attempted to load non-HDR environment map: {}", p_path);
+		float32 *pixel_data{stbi_loadf(p_path, &width, &height, &num_channels, STBI_rgb_alpha)};
+		if (!pixel_data)
+			return false;
+
+		if (width == 0 || height == 0)
+		{
+			stbi_image_free(pixel_data);
+			return false;
+		}
+
+		gpu::TextureDesc equirectangular_desc{
+			.extent = {static_cast<uint32>(width), static_cast<uint32>(height), 1u},
+			// There is no need for equirectangular mipmaps
+			.mipCount = 1u,
+			.layerCount = 1u,
+			.type = gpu::ETextureType::e2D,
+			.sampleCount = gpu::ESampleCount::e1,
+			.format = gpu::EFormat::eR32G32B32A32Sfloat,
+			.usage = gpu::ETextureUsageFlagBits::eSampled | gpu::ETextureUsageFlagBits::eTransferDst
+		};
+
+		p_out_equirectangular_texture       = gpu::texture_create(p_gpu_ctx, equirectangular_desc);
+		p_out_equirectangular_state_tracker = gpu::state_tracker_register(p_upload_ctx, 1u);
+		gpu::upload_data_to_textures(p_upload_ctx, p_out_equirectangular_texture, gpu::TextureUploadDesc{
+										 .data = pixel_data,
+										 .size = static_cast<uint64>(width) * static_cast<uint64>(height) * sizeof(float32) * 4u,
+										 .uploadRegions = gpu::BufferTextureCopyRegion{
+											 .bufferOffset = 0ull,
+											 .textureOffset = {0, 0, 0},
+											 .textureExtent = {0u, 0u, 0u},
+											 .textureSubresource = gpu::TextureSubresource{.mipLevel = 0u, .baseLayer = 0u, .layerCount = 1u}
+										 }
+									 }, p_out_equirectangular_state_tracker);
+		p_out_equirectangular_shader_read_heap_slot = gpu::resource_descriptor_heap_alloc_texture_slot(p_gpu_ctx, p_resource_heap);
+		gpu::resource_descriptor_heap_write_texture(p_gpu_ctx, p_resource_heap, p_out_equirectangular_shader_read_heap_slot, p_out_equirectangular_texture, false);
+
+		stbi_image_free(pixel_data);
+
+		return true;
+	}
+
+	auto _decode_environment_from_disk(const EditorAssetManagerDesc &p_mngr_desc, const std::filesystem::path &p_path, const EnvironmentImportSettings &p_import_settings,
+									   DecodedEnvironmentPayload *   p_payload) -> bool
+	{
+		ShaderLibrary *                   shader_lib{p_mngr_desc.shaderLib};
+		Samplers *                        samplers{p_mngr_desc.samplers};
+		gpu::GPUContext *                 gpu_ctx{p_mngr_desc.gpuCtx};
+		gpu::UploadContext *              upload_ctx{p_mngr_desc.uploadCtx};
+		gpu::ResourceDescriptorHeapHandle resource_heap{p_mngr_desc.resourceHeap};
+		gpu::SamplerDescriptorHeapHandle  sampler_heap{p_mngr_desc.samplerHeap};
+
+		gpu::TextureHandle      equirectangular_texture;
+		uint32                  equirectangular_shader_read_heap_slot;
+		gpu::StateTrackerHandle equirectangular_state_tracker;
+		if (!_create_equirectangular_map(p_path.string().c_str(), gpu_ctx, upload_ctx, resource_heap, equirectangular_texture, equirectangular_shader_read_heap_slot,
+										 equirectangular_state_tracker))
+			return false;
+
+		TST_EARRAY(gpu::TextureDesc, EEnvironmentMapType) texture_descs;
+
+		uint32 skybox_mip_count{static_cast<uint32>(std::floor(std::log2(p_import_settings.skyboxResolution))) + 1u};
+		uint32 diffuse_irradiance_mip_count{static_cast<uint32>(std::floor(std::log2(p_import_settings.diffuseIrradianceResolution))) + 1u};
+
+		texture_descs[EEnvironmentMapType::eSkybox] = {
+			.extent = {p_import_settings.skyboxResolution, p_import_settings.skyboxResolution, 1u},
+			.mipCount = skybox_mip_count,
+			.layerCount = 6u,
+			.type = gpu::ETextureType::eCube,
+			.sampleCount = gpu::ESampleCount::e1,
+			.format = gpu::EFormat::eR32G32B32A32Sfloat,
+			.usage = gpu::ETextureUsageFlagBits::eSampled | gpu::ETextureUsageFlagBits::eStorage | gpu::ETextureUsageFlagBits::eTransferSrc |
+					 gpu::ETextureUsageFlagBits::eTransferDst | gpu::ETextureUsageFlagBits::eHostTransfer
+		};
+		texture_descs[EEnvironmentMapType::eDiffuseIrradiance] = {
+			.extent = {p_import_settings.diffuseIrradianceResolution, p_import_settings.diffuseIrradianceResolution, 1u},
+			.mipCount = diffuse_irradiance_mip_count,
+			.layerCount = 6u,
+			.type = gpu::ETextureType::eCube,
+			.sampleCount = gpu::ESampleCount::e1,
+			.format = gpu::EFormat::eR32G32B32A32Sfloat,
+			.usage = gpu::ETextureUsageFlagBits::eSampled | gpu::ETextureUsageFlagBits::eStorage | gpu::ETextureUsageFlagBits::eTransferSrc |
+					 gpu::ETextureUsageFlagBits::eTransferDst | gpu::ETextureUsageFlagBits::eHostTransfer
+		};
+
+		TST_EARRAY(gpu::TextureHandle, EEnvironmentMapType) environment_textures;
+		TST_EARRAY(uint32, EEnvironmentMapType)             shader_read_heap_slots;
+		TST_EARRAY(uint32, EEnvironmentMapType)             storage_heap_slots;
+
+		gpu::texture_create_n(gpu_ctx, texture_descs, environment_textures);
+		gpu::resource_descriptor_heap_alloc_texture_slots(gpu_ctx, resource_heap, shader_read_heap_slots);
+		gpu::resource_descriptor_heap_alloc_texture_slots(gpu_ctx, resource_heap, storage_heap_slots);
+		gpu::resource_descriptor_heap_write_textures(gpu_ctx, resource_heap, shader_read_heap_slots, environment_textures, false, gpu::c_allMipLevels);
+		gpu::resource_descriptor_heap_write_textures(gpu_ctx, resource_heap, storage_heap_slots, environment_textures, true, gpu::c_allMipLevels);
+
+		// Wait for the equirectangular map to be fully uploaded to the GPU
+		gpu::state_tracker_wait_for(upload_ctx, equirectangular_state_tracker);
+		gpu::CommandAllocatorHandle cmd_allocator{gpu::cmd_allocator_get_or_create(gpu_ctx, gpu::EQueueType::eGraphics)};
+		gpu::CommandListHandle      cmd{gpu::cmd_list_allocate(gpu_ctx, cmd_allocator)};
+		gpu::SemaphoreHandle        semaphore{gpu::semaphore_create(gpu_ctx, 0u)};
+		gpu::cmd_list_open(gpu_ctx, cmd);
+
+		gpu::cmd_bind_resource_heap(gpu_ctx, cmd, resource_heap);
+		gpu::cmd_bind_sampler_heap(gpu_ctx, cmd, sampler_heap);
+
+		gpu::cmd_bind_shaders(gpu_ctx, cmd, shader_lib->shaders[EUnlinkedShaderType::eEquirectangularToCubemapCS]);
+		gpu::cmd_push_data<EquirectangularToCubemapPushData>(gpu_ctx, cmd, {
+																 .inEquirectangularMapSlot = equirectangular_shader_read_heap_slot,
+																 .outCubemapSlot = storage_heap_slots[EEnvironmentMapType::eSkybox],
+																 .samplerSlot = samplers->heapSlots[ESamplerType::eTextureSamplerLinear]
+															 });
+		const uint32 equirectangular_to_cubemap_workgroup_count{gpu::distribute_workgroup_count(gpu_ctx, p_import_settings.skyboxResolution)};
+		gpu::cmd_dispatch(gpu_ctx, cmd, equirectangular_to_cubemap_workgroup_count, equirectangular_to_cubemap_workgroup_count, 6u);
+
+		gpu::cmd_pipeline_barrier(gpu_ctx, cmd, {}, gpu::TextureMemoryBarrier{
+									  .texture = environment_textures[EEnvironmentMapType::eSkybox],
+									  .srcAccessMask = gpu::EAccessFlagBits::eShaderWrite,
+									  .dstAccessMask = gpu::EAccessFlagBits::eShaderRead,
+									  .srcStageMask = gpu::EPipelineStageFlagBits::eComputeShader,
+									  .dstStageMask = gpu::EPipelineStageFlagBits::eComputeShader,
+									  .baseArrayLayer = 0u,
+									  .baseMip = 0u,
+									  .layerCount = 6u,
+									  .mipCount = skybox_mip_count,
+								  });
+
+		gpu::cmd_bind_shaders(gpu_ctx, cmd, shader_lib->shaders[EUnlinkedShaderType::eDiffuseIrradianceConvolutionCS]);
+		gpu::cmd_push_data<DiffuseIrradianceConvolutionPushData>(gpu_ctx, cmd, {
+																	 .environmentMapSlot = shader_read_heap_slots[EEnvironmentMapType::eSkybox],
+																	 .diffuseIrradianceMapSlot = storage_heap_slots[EEnvironmentMapType::eDiffuseIrradiance],
+																	 .samplerSlot = samplers->heapSlots[ESamplerType::eTextureSamplerLinear]
+																 });
+		const uint32 diffuse_irradiance_convolution_workgroup_count{(p_import_settings.diffuseIrradianceResolution + 15u) / 16u};
+		gpu::cmd_dispatch(gpu_ctx, cmd, diffuse_irradiance_convolution_workgroup_count, diffuse_irradiance_convolution_workgroup_count, 6u);
+
+		gpu::cmd_pipeline_barrier(gpu_ctx, cmd, {}, {
+									  gpu::TextureMemoryBarrier{
+										  .texture = environment_textures[EEnvironmentMapType::eSkybox],
+										  .srcAccessMask = gpu::EAccessFlagBits::eShaderRead,
+										  .dstAccessMask = gpu::EAccessFlagBits::eTransferWrite,
+										  .srcStageMask = gpu::EPipelineStageFlagBits::eComputeShader,
+										  .dstStageMask = gpu::EPipelineStageFlagBits::eBlit,
+										  .baseArrayLayer = 0u,
+										  .baseMip = 0u,
+										  .layerCount = 6u,
+										  .mipCount = skybox_mip_count,
+									  },
+									  gpu::TextureMemoryBarrier{
+										  .texture = environment_textures[EEnvironmentMapType::eDiffuseIrradiance],
+										  .srcAccessMask = gpu::EAccessFlagBits::eShaderWrite,
+										  .dstAccessMask = gpu::EAccessFlagBits::eTransferWrite,
+										  .srcStageMask = gpu::EPipelineStageFlagBits::eComputeShader,
+										  .dstStageMask = gpu::EPipelineStageFlagBits::eBlit,
+										  .baseArrayLayer = 0u,
+										  .baseMip = 0u,
+										  .layerCount = 6u,
+										  .mipCount = diffuse_irradiance_mip_count,
+									  }
+								  });
+
+		// Generate the environment maps' mipmaps
+		gpu::cmd_generate_mipmaps(gpu_ctx, cmd, environment_textures[EEnvironmentMapType::eSkybox]);
+		gpu::cmd_generate_mipmaps(gpu_ctx, cmd, environment_textures[EEnvironmentMapType::eDiffuseIrradiance]);
+
+		gpu::cmd_list_close(gpu_ctx, cmd);
+		gpu::queue_submit(gpu_ctx, gpu::EQueueType::eGraphics, cmd, {}, gpu::SemaphoreSubmitInfo{.semaphore = semaphore, .value = 1ull});
+		gpu::semaphore_wait_n(gpu_ctx, semaphore, 1u);
+		gpu::cmd_list_free(gpu_ctx, cmd_allocator, cmd);
+		gpu::cmd_allocator_destroy(gpu_ctx, cmd_allocator);
+		gpu::semaphore_destroy(gpu_ctx, semaphore);
+
+		// Destroy the equirectangular map
+		gpu::resource_descriptor_heap_free_texture_slot(gpu_ctx, resource_heap, equirectangular_shader_read_heap_slot);
+		gpu::texture_destroy(gpu_ctx, equirectangular_texture);
+
+		// Free the temporary heap slots
+		gpu::resource_descriptor_heap_free_texture_slots(gpu_ctx, resource_heap, storage_heap_slots);
+		gpu::resource_descriptor_heap_free_texture_slots(gpu_ctx, resource_heap, shader_read_heap_slots);
+
+		struct SliceInfo
+		{
+			uint32 mipLevel;
+			uint32 face;
+			uint64 offset;
+			uint64 size;
+		};
+
+		// Skybox
+		{
+			const uint64 bytes_per_pixel{sizeof(float32) * 4u};
+
+			uint64 total_skybox_bytes{0ull};
+			for (uint32 level{0u}; level < skybox_mip_count; ++level)
+			{
+				const uint64 mip_size{std::max(1ull, static_cast<uint64>(p_import_settings.skyboxResolution >> level))};
+				total_skybox_bytes += mip_size * mip_size * bytes_per_pixel * 6u;
+			}
+
+			Vector<uint8> skybox_bytes(total_skybox_bytes);
+
+			Vector<SliceInfo>                      skybox_slices;
+			Vector<gpu::TextureToMemoryCopyRegion> skybox_copy_regions;
+
+			uint64 current_offset{0ull};
+			for (uint32 level{0u}; level < skybox_mip_count; ++level)
+			{
+				const uint64 mip_size{std::max(1ull, static_cast<uint64>(p_import_settings.skyboxResolution >> level))};
+				const uint64 face_bytes{mip_size * mip_size * bytes_per_pixel};
+				for (uint32 face{0u}; face < 6u; ++face)
+				{
+					skybox_slices.emplace_back(SliceInfo{.mipLevel = level, .face = face, .offset = current_offset, .size = face_bytes});
+
+					skybox_copy_regions.emplace_back(gpu::TextureToMemoryCopyRegion{
+														 .hostPointer = skybox_bytes.data() + current_offset,
+														 .textureSubresource = {.mipLevel = level, .baseLayer = face, .layerCount = 1u},
+														 .textureOffset = {0, 0, 0},
+														 .textureExtent = {static_cast<uint32>(mip_size), static_cast<uint32>(mip_size), 1u}
+													 });
+					current_offset += face_bytes;
+				}
+			}
+
+			gpu::texture_copy_to_memory(gpu_ctx, environment_textures[EEnvironmentMapType::eSkybox], skybox_copy_regions);
+
+			ktxTextureCreateInfo skybox_ktx_create_info{
+				.vkFormat = gpu::vk_format_from_format(gpu::EFormat::eR32G32B32A32Sfloat),
+				.baseWidth = p_import_settings.skyboxResolution,
+				.baseHeight = p_import_settings.skyboxResolution,
+				.baseDepth = 1u,
+				.numDimensions = 2u,
+				.numLevels = skybox_mip_count,
+				.numLayers = 1u,
+				.numFaces = 6u,
+				.isArray = false,
+				.generateMipmaps = false
+			};
+
+			ktxTexture2 *    skybox_ktx{nullptr};
+			ktx_error_code_e error_code{ktxTexture2_Create(&skybox_ktx_create_info, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &skybox_ktx)};
+			if (error_code != KTX_SUCCESS)
+			{
+				TST_PERMA_ASSERT(false);
+				return false;
+			}
+
+			for (const auto &slice: skybox_slices)
+				ktxTexture_SetImageFromMemory(ktxTexture(skybox_ktx), slice.mipLevel, 0, slice.face, skybox_bytes.data() + slice.offset, slice.size);
+
+			error_code = ktxTexture2_WriteToMemory(skybox_ktx, &p_payload->skyboxData, &p_payload->skyboxDataSize);
+			if (error_code != KTX_SUCCESS)
+			{
+				TST_PERMA_ASSERT(false);
+				ktxTexture_Destroy(ktxTexture(skybox_ktx));
+				return false;
+			}
+
+			ktxTexture_Destroy(ktxTexture(skybox_ktx));
+		}
+		// Diffuse irradiance
+		{
+			const uint64 bytes_per_pixel{sizeof(float32) * 4u};
+
+			uint64 total_diffuse_irradiance_bytes{0ull};
+			for (uint32 level{0u}; level < diffuse_irradiance_mip_count; ++level)
+			{
+				const uint64 mip_size{std::max(1ull, static_cast<uint64>(p_import_settings.diffuseIrradianceResolution >> level))};
+				total_diffuse_irradiance_bytes += mip_size * mip_size * bytes_per_pixel * 6u;
+			}
+
+			Vector<uint8> diffuse_irradiance_bytes(total_diffuse_irradiance_bytes);
+
+			Vector<SliceInfo>                      diffuse_irradiance_slices;
+			Vector<gpu::TextureToMemoryCopyRegion> diffuse_irradiance_copy_regions;
+
+			uint64 current_offset{0ull};
+			for (uint32 level{0u}; level < diffuse_irradiance_mip_count; ++level)
+			{
+				const uint64 mip_size{std::max(1ull, static_cast<uint64>(p_import_settings.diffuseIrradianceResolution >> level))};
+				const uint64 face_bytes{mip_size * mip_size * bytes_per_pixel};
+				for (uint32 face{0u}; face < 6u; ++face)
+				{
+					diffuse_irradiance_slices.emplace_back(SliceInfo{.mipLevel = level, .face = face, .offset = current_offset, .size = face_bytes});
+
+					diffuse_irradiance_copy_regions.emplace_back(gpu::TextureToMemoryCopyRegion{
+																	 .hostPointer = diffuse_irradiance_bytes.data() + current_offset,
+																	 .textureSubresource = {.mipLevel = level, .baseLayer = face, .layerCount = 1u},
+																	 .textureOffset = {0, 0, 0},
+																	 .textureExtent = {static_cast<uint32>(mip_size), static_cast<uint32>(mip_size), 1u}
+																 });
+					current_offset += face_bytes;
+				}
+			}
+
+			gpu::texture_copy_to_memory(gpu_ctx, environment_textures[EEnvironmentMapType::eDiffuseIrradiance], diffuse_irradiance_copy_regions);
+
+			ktxTextureCreateInfo diffuse_irradiance_ktx_create_info{
+				.vkFormat = gpu::vk_format_from_format(gpu::EFormat::eR32G32B32A32Sfloat),
+				.baseWidth = p_import_settings.diffuseIrradianceResolution,
+				.baseHeight = p_import_settings.diffuseIrradianceResolution,
+				.baseDepth = 1u,
+				.numDimensions = 2u,
+				.numLevels = diffuse_irradiance_mip_count,
+				.numLayers = 1u,
+				.numFaces = 6u,
+				.isArray = false,
+				.generateMipmaps = false
+			};
+
+			ktxTexture2 *    diffuse_irradiance_ktx{nullptr};
+			ktx_error_code_e error_code{ktxTexture2_Create(&diffuse_irradiance_ktx_create_info, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &diffuse_irradiance_ktx)};
+			if (error_code != KTX_SUCCESS)
+			{
+				TST_PERMA_ASSERT(false);
+				return false;
+			}
+
+			for (const auto &slice: diffuse_irradiance_slices)
+				ktxTexture_SetImageFromMemory(ktxTexture(diffuse_irradiance_ktx), slice.mipLevel, 0, slice.face, diffuse_irradiance_bytes.data() + slice.offset, slice.size);
+
+			error_code = ktxTexture2_WriteToMemory(diffuse_irradiance_ktx, &p_payload->diffuseIrradianceData, &p_payload->diffuseIrradianceDataSize);
+			if (error_code != KTX_SUCCESS)
+			{
+				TST_PERMA_ASSERT(false);
+				ktxTexture_Destroy(ktxTexture(diffuse_irradiance_ktx));
+				return false;
+			}
+
+			ktxTexture_Destroy(ktxTexture(diffuse_irradiance_ktx));
+		}
+
+		gpu::texture_destroy_n(gpu_ctx, environment_textures);
+
+		return true;
+	}
+
 	auto _dispatch_texture_load_job(EditorAssetManager &         p_mngr, AssetID p_id, const TextureImportSettings &p_import_settings,
 									const std::filesystem::path &p_cache_path) -> void
 	{
@@ -711,7 +1159,7 @@ namespace tste
 				bool success{false};
 
 				const AssetMetadata *metadata{asset_registry_try_get(p_mngr.registry, p_id)};
-				TST_PERMA_ASSERT(metadata);
+				TST_PERMA_ASSERT_MSG(metadata, "Asset metadata for texture \'{}\' is nullptr", p_id);
 
 				// If the texture is a sub asset of a prefab (Embedded texture), it does not have an associated texture source file
 				const bool is_virtual{metadata->parentId != c_invalidAssetId};
@@ -737,6 +1185,7 @@ namespace tste
 
 				if (!success)
 				{
+					TST_FREE(payload->ktxData);
 					delete payload;
 					payload = nullptr;
 				}
@@ -756,7 +1205,7 @@ namespace tste
 		bool success{false};
 
 		const AssetMetadata *metadata{asset_registry_try_get(p_mngr.registry, p_id)};
-		TST_PERMA_ASSERT(metadata);
+		TST_PERMA_ASSERT_MSG(metadata, "Asset metadata for material [{}] is nullptr", p_id);
 
 		// If the material is a sub asset of a prefab, it does not have an associated .tmat file
 		const bool is_virtual{metadata->parentId != c_invalidAssetId};
@@ -800,11 +1249,12 @@ namespace tste
 				bool success{false};
 
 				const AssetMetadata *metadata{asset_registry_try_get(p_mngr.registry, p_id)};
-				TST_PERMA_ASSERT(metadata);
+				TST_PERMA_ASSERT_MSG(metadata, "Asset metadata for static mesh [{}] is nullptr", p_id);
 
 				// If the static mesh is a sub asset of a prefab (it always is), it does not have an associated source file
 				const bool is_virtual{metadata->parentId != c_invalidAssetId};
-				TST_PERMA_ASSERT_MSG(is_virtual, "Static meshes have to be virtual, being a child asset of a prefab!");
+				TST_PERMA_ASSERT_MSG(is_virtual,
+									 "Static mesh [{}] has a invalid parent asset id. Static meshes have to be virtual (being a child asset of a prefab asset)!", p_id);
 
 				// Check if the static mesh was previously cached and attempt to deserialise
 				std::error_code error_code{};
@@ -872,6 +1322,53 @@ namespace tste
 		}.detach();
 	}
 
+	auto _dispatch_environment_load_job(EditorAssetManager &         p_mngr, AssetID p_id, const EnvironmentImportSettings &p_import_settings,
+										const std::filesystem::path &p_cache_path) -> void
+	{
+		std::thread{
+			[&p_mngr, environment_path = asset_registry_resolve(p_mngr.registry, p_id), p_id, p_import_settings, p_cache_path]()
+			{
+				auto payload{new DecodedEnvironmentPayload{}};
+				bool success{false};
+
+				// Check if the environment was previously cached and attempt to deserialise
+				std::error_code error_code{};
+				if (!p_cache_path.empty() && std::filesystem::exists(p_cache_path, error_code))
+					success = environment_binary_deserialise(p_cache_path, *payload);
+
+				// If the environment could not be deserialised or the cache path does not exist, the environment will be serialised and then copied into memory.
+				if (!success)
+				{
+					// For HDR/EXR environment, we decode/preprocess and toast the data to and from disk
+					const std::filesystem::path extension{environment_path.extension()};
+					if (extension == ".hdr" || extension == ".exr") // TODO: Unified extension matching API
+					{
+						success = _decode_environment_from_disk(p_mngr.desc, environment_path, p_import_settings, payload);
+						if (success && !p_cache_path.empty())
+							success = environment_binary_serialise(p_cache_path, p_id, *payload);
+					}
+					else if (extension == ".tenv")
+					{
+						// TODO: Allow users to create editor authored environment maps by combining 6 images and toast them into a single KTX-based format.
+						TST_PERMA_ASSERT_MSG(false, "Not implemented");
+					}
+				}
+
+				if (!success)
+				{
+					TST_FREE(payload->skyboxData);
+					TST_FREE(payload->diffuseIrradianceData);
+					delete payload;
+					payload = nullptr;
+				}
+
+				mtx_lock(&p_mngr.jobQueueMtx);
+				p_mngr.completedJobs.emplace_back(CompletedDiskJob{.assetId = p_id, .payload = payload, .type = EAssetType::eEnvironment, .success = success});
+				mtx_unlock(&p_mngr.jobQueueMtx);
+			}
+		}.detach();
+	}
+
 	auto _process_completed_texture_job(EditorAssetManager &p_mngr, const CompletedDiskJob &p_job) -> void
 	{
 		auto it{p_mngr.loadedTextures.find(p_job.assetId)};
@@ -884,37 +1381,78 @@ namespace tste
 
 		auto payload{static_cast<DecodedTexturePayload *>(p_job.payload)};
 
-		// If the texture failed to load, we still create it, just with a new error payload.
+		const auto on_failed{
+			[&]() -> void
+			{
+				TST_LOG_WARN("Failed to load texture");
+				asset->state = EAssetState::eFailed;
+				gpu::texture_destroy(p_mngr.desc.gpuCtx, asset->texture); // Destroy the empty texture because it has failed
+				asset->texture = nullptr;
+
+				// Point the texture's heap slot to the error texture.
+				const gpu::TextureHandle error_texture{p_mngr.textureAssets[p_mngr.builtinAssets.errorTexture].texture};
+				gpu::resource_descriptor_heap_write_texture(p_mngr.desc.gpuCtx, p_mngr.desc.resourceHeap, asset->shaderReadHeapSlot, error_texture, false);
+			}
+		};
+
+		// If the texture failed to load, point it's heap slot to the error texture.
 		if (!p_job.success || !payload)
 		{
-			asset->state = EAssetState::eFailed; // Technically only for the editor
-			payload      = &p_mngr.errorTexturePayload;
+			on_failed();
+			return;
+		}
+
+		ktxTexture2 *    ktx_texture{nullptr};
+		ktx_error_code_e error_code{ktxTexture2_CreateFromMemory(payload->ktxData, payload->ktxDataSize, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &ktx_texture)};
+		if (error_code != KTX_SUCCESS)
+		{
+			on_failed();
+			return;
+		}
+
+		if (ktxTexture2_NeedsTranscoding(ktx_texture))
+		{
+			ktx_transcode_fmt_e target_format{KTX_TTF_BC7_RGBA};
+			error_code = ktxTexture2_TranscodeBasis(ktx_texture, target_format, 0u);
+			if (error_code != KTX_SUCCESS)
+			{
+				ktxTexture2_Destroy(ktx_texture);
+				on_failed();
+				return;
+			}
 		}
 
 		gpu::TextureDesc texture_desc{};
-		texture_desc.extent      = {payload->extent.x, payload->extent.y, 1u};
-		texture_desc.mipCount    = payload->mipLevels;
+		texture_desc.extent      = {ktx_texture->baseWidth, ktx_texture->baseHeight, 1u};
+		texture_desc.mipCount    = ktx_texture->numLevels;
 		texture_desc.layerCount  = 1u;
 		texture_desc.type        = gpu::ETextureType::e2D;
 		texture_desc.sampleCount = gpu::ESampleCount::e1;
-		texture_desc.format      = payload->format;
-		texture_desc.usage       = gpu::ETextureUsageFlagBits::eSampled | gpu::ETextureUsageFlagBits::eTransferSrc | gpu::ETextureUsageFlagBits::eTransferDst;
+		texture_desc.format      = gpu::format_from_vk_format(ktx_texture->vkFormat);
+		texture_desc.usage       = gpu::ETextureUsageFlagBits::eSampled | gpu::ETextureUsageFlagBits::eTransferDst;
 
 		// Create the texture and heap slot into the pre-allocated handles
 		gpu::texture_create_into(p_mngr.desc.gpuCtx, asset->texture, texture_desc);
 		gpu::resource_descriptor_heap_write_texture(p_mngr.desc.gpuCtx, p_mngr.desc.resourceHeap, asset->shaderReadHeapSlot, asset->texture, false);
 
-		constexpr gpu::BufferTextureCopyRegion copy_region{
-			.bufferOffset = 0ull,
-			.textureOffset = {0, 0, 0},
-			.textureExtent = {0u, 0u, 0u},
-			.textureSubresource = {.mipLevel = 0u, .baseLayer = 0u, .layerCount = 1u}
-		};
+		Vector<gpu::BufferTextureCopyRegion> copy_regions(ktx_texture->numLevels);
+		for (uint32 i{0u}; i < ktx_texture->numLevels; ++i)
+		{
+			gpu::BufferTextureCopyRegion &copy_region{copy_regions[i]};
+			ktxTexture2_GetImageOffset(ktx_texture, i, 0u, 0u, &copy_region.bufferOffset);
+			copy_region.textureOffset      = {0, 0, 0};
+			copy_region.textureExtent      = {std::max(1u, ktx_texture->baseWidth >> i), std::max(1u, ktx_texture->baseHeight >> i), 1u};
+			copy_region.textureSubresource = {.mipLevel = i, .baseLayer = 0u, .layerCount = 1u};
+		}
+
+		const uint8 *ktx_data{ktxTexture_GetData(ktxTexture(ktx_texture))};
+		const uint64 ktx_data_size{ktxTexture_GetDataSize(ktxTexture(ktx_texture))};
 
 		asset->state = EAssetState::eUploadingToGPU;
 		gpu::upload_data_to_textures(p_mngr.desc.uploadCtx, asset->texture,
-									 gpu::TextureUploadDesc{.data = payload->pixelData.data(), .size = payload->pixelData.size(), .uploadRegions = copy_region},
-									 asset->stateTracker);
+									 gpu::TextureUploadDesc{.data = ktx_data, .size = ktx_data_size, .uploadRegions = copy_regions}, asset->stateTracker);
+
+		ktxTexture2_Destroy(ktx_texture);
 	}
 
 	auto _process_completed_material_job(EditorAssetManager &p_mngr, const CompletedDiskJob &p_job) -> void
@@ -1004,6 +1542,164 @@ namespace tste
 									 payload->meshletTriangles, bounding_sphere);
 	}
 
+	auto _process_completed_environment_job(EditorAssetManager &p_mngr, const CompletedDiskJob &p_job) -> void
+	{
+		auto it{p_mngr.loadedEnvironments.find(p_job.assetId)};
+
+		if (it == p_mngr.loadedEnvironments.end())
+			return;
+
+		auto asset{p_mngr.environmentAssets.try_get(it->second)};
+		if (!asset)
+			return;
+
+		auto payload{static_cast<DecodedEnvironmentPayload *>(p_job.payload)};
+
+		const auto on_failed{
+			[&]() -> void
+			{
+				TST_LOG_WARN("Failed to load environment");
+				asset->state = EAssetState::eFailed;
+
+				gpu::texture_destroy_n(p_mngr.desc.gpuCtx, asset->textures); // Destroy the empty textures because they have failed
+				asset->textures.fill(nullptr);
+
+				// Point the texture's heap slot to the default environment textures.
+				const EnvironmentAsset &default_environment{p_mngr.environmentAssets[p_mngr.builtinAssets.defaultEnvironment]};
+				gpu::resource_descriptor_heap_write_textures(p_mngr.desc.gpuCtx, p_mngr.desc.resourceHeap, asset->shaderReadHeapSlots, default_environment.textures,
+															 false, gpu::c_allMipLevels);
+			}
+		};
+
+		// If the texture failed to load, point it's heap slot to the error texture.
+		if (!p_job.success || !payload)
+		{
+			on_failed();
+			return;
+		}
+
+		#pragma region skybox
+
+		ktxTexture2 *    skybox_ktx{nullptr};
+		ktx_error_code_e error_code{ktxTexture2_CreateFromMemory(payload->skyboxData, payload->skyboxDataSize, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &skybox_ktx)};
+		if (error_code != KTX_SUCCESS)
+		{
+			on_failed();
+			return;
+		}
+
+		if (ktxTexture2_NeedsTranscoding(skybox_ktx))
+		{
+			ktx_transcode_fmt_e target_format{KTX_TTF_BC7_RGBA};
+			error_code = ktxTexture2_TranscodeBasis(skybox_ktx, target_format, 0u);
+			if (error_code != KTX_SUCCESS)
+			{
+				ktxTexture2_Destroy(skybox_ktx);
+				on_failed();
+				return;
+			}
+		}
+
+		Vector<gpu::BufferTextureCopyRegion> skybox_copy_regions;
+		for (uint32 level{0u}; level < skybox_ktx->numLevels; ++level)
+		{
+			for (uint32 face{0u}; face < skybox_ktx->numFaces; ++face)
+			{
+				gpu::BufferTextureCopyRegion &copy_region{skybox_copy_regions.emplace_back()};
+				ktxTexture2_GetImageOffset(skybox_ktx, level, 0u, face, &copy_region.bufferOffset);
+				copy_region.textureOffset      = {0, 0, 0};
+				copy_region.textureExtent      = {std::max(1u, skybox_ktx->baseWidth >> level), std::max(1u, skybox_ktx->baseHeight >> level), 1u};
+				copy_region.textureSubresource = {.mipLevel = level, .baseLayer = face, .layerCount = 1u};
+			}
+		}
+
+		const uint8 *skybox_ktx_data{ktxTexture_GetData(ktxTexture(skybox_ktx))};
+		const uint64 skybox_ktx_data_size{ktxTexture_GetDataSize(ktxTexture(skybox_ktx))};
+
+		#pragma endregion
+
+		#pragma region diffuse irradiance
+
+		ktxTexture2 *diffuse_irradiance_ktx{nullptr};
+		error_code = ktxTexture2_CreateFromMemory(payload->diffuseIrradianceData, payload->diffuseIrradianceDataSize, KTX_TEXTURE_CREATE_ALLOC_STORAGE,
+												  &diffuse_irradiance_ktx);
+		if (error_code != KTX_SUCCESS)
+		{
+			on_failed();
+			return;
+		}
+
+		if (ktxTexture2_NeedsTranscoding(diffuse_irradiance_ktx))
+		{
+			ktx_transcode_fmt_e target_format{KTX_TTF_BC7_RGBA};
+			error_code = ktxTexture2_TranscodeBasis(diffuse_irradiance_ktx, target_format, 0u);
+			if (error_code != KTX_SUCCESS)
+			{
+				ktxTexture2_Destroy(diffuse_irradiance_ktx);
+				on_failed();
+				return;
+			}
+		}
+
+		Vector<gpu::BufferTextureCopyRegion> diffuse_irradiance_copy_regions;
+		for (uint32 level{0u}; level < diffuse_irradiance_ktx->numLevels; ++level)
+		{
+			for (uint32 face{0u}; face < diffuse_irradiance_ktx->numFaces; ++face)
+			{
+				gpu::BufferTextureCopyRegion &copy_region{diffuse_irradiance_copy_regions.emplace_back()};
+				ktxTexture2_GetImageOffset(diffuse_irradiance_ktx, level, 0u, face, &copy_region.bufferOffset);
+				copy_region.textureOffset = {0, 0, 0};
+				copy_region.textureExtent = {std::max(1u, diffuse_irradiance_ktx->baseWidth >> level), std::max(1u, diffuse_irradiance_ktx->baseHeight >> level), 1u};
+				copy_region.textureSubresource = {.mipLevel = level, .baseLayer = face, .layerCount = 1u};
+			}
+		}
+
+		const uint8 *diffuse_irradiance_ktx_data{ktxTexture_GetData(ktxTexture(diffuse_irradiance_ktx))};
+		const uint64 diffuse_irradiance_ktx_data_size{ktxTexture_GetDataSize(ktxTexture(diffuse_irradiance_ktx))};
+
+		#pragma endregion
+
+		TST_EARRAY(gpu::TextureDesc, EEnvironmentMapType) texture_descs;
+
+		texture_descs[EEnvironmentMapType::eSkybox] = {
+			.extent = {skybox_ktx->baseWidth, skybox_ktx->baseHeight, 1u},
+			.mipCount = skybox_ktx->numLevels,
+			.layerCount = 6u,
+			.type = gpu::ETextureType::eCube,
+			.sampleCount = gpu::ESampleCount::e1,
+			.format = gpu::format_from_vk_format(skybox_ktx->vkFormat),
+			.usage = gpu::ETextureUsageFlagBits::eSampled | gpu::ETextureUsageFlagBits::eTransferDst,
+		};
+
+		texture_descs[EEnvironmentMapType::eDiffuseIrradiance] = {
+			.extent = {diffuse_irradiance_ktx->baseWidth, diffuse_irradiance_ktx->baseHeight, 1u},
+			.mipCount = diffuse_irradiance_ktx->numLevels,
+			.layerCount = 6u,
+			.type = gpu::ETextureType::eCube,
+			.sampleCount = gpu::ESampleCount::e1,
+			.format = gpu::format_from_vk_format(diffuse_irradiance_ktx->vkFormat),
+			.usage = gpu::ETextureUsageFlagBits::eSampled | gpu::ETextureUsageFlagBits::eTransferDst,
+		};
+
+		// Create the texture and heap slot into the pre-allocated handles
+		gpu::texture_create_into_n(p_mngr.desc.gpuCtx, texture_descs, asset->textures);
+		gpu::resource_descriptor_heap_write_textures(p_mngr.desc.gpuCtx, p_mngr.desc.resourceHeap, asset->shaderReadHeapSlots, asset->textures, false,
+													 gpu::c_allMipLevels);
+
+		asset->state = EAssetState::eUploadingToGPU;
+		gpu::upload_data_to_textures(p_mngr.desc.uploadCtx, asset->textures, {
+										 gpu::TextureUploadDesc{.data = skybox_ktx_data, .size = skybox_ktx_data_size, .uploadRegions = skybox_copy_regions},
+										 gpu::TextureUploadDesc{
+											 .data = diffuse_irradiance_ktx_data,
+											 .size = diffuse_irradiance_ktx_data_size,
+											 .uploadRegions = diffuse_irradiance_copy_regions
+										 }
+									 }, asset->stateTracker);
+
+		ktxTexture2_Destroy(diffuse_irradiance_ktx);
+		ktxTexture2_Destroy(skybox_ktx);
+	}
+
 	auto _destroy_pending_asset(EditorAssetManager &p_mngr, const PendingDestroy &p_pending_destroy) -> void
 	{
 		switch (p_pending_destroy.type)
@@ -1033,9 +1729,13 @@ namespace tste
 		{
 			case EAssetType::eTexture:
 			{
-				// Avoid deleting the default fallback texture's payload
-				if (p_job.success && p_job.payload)
-					delete static_cast<DecodedTexturePayload *>(p_job.payload);
+				auto payload{static_cast<DecodedTexturePayload *>(p_job.payload)};
+
+				if (payload)
+				{
+					TST_FREE(payload->ktxData);
+					delete payload;
+				}
 				break;
 			}
 			case EAssetType::eMaterial:
@@ -1046,6 +1746,18 @@ namespace tste
 			case EAssetType::eStaticMesh:
 			{
 				delete static_cast<DecodedStaticMeshPayload *>(p_job.payload);
+				break;
+			}
+			case EAssetType::eEnvironment:
+			{
+				auto payload{static_cast<DecodedEnvironmentPayload *>(p_job.payload)};
+
+				if (payload)
+				{
+					TST_FREE(payload->skyboxData);
+					TST_FREE(payload->diffuseIrradianceData);
+					delete payload;
+				}
 				break;
 			}
 			default: break;
@@ -1108,11 +1820,22 @@ namespace tste
 		cnd_init(&p_out_mngr.toastCnd);
 
 		constexpr Array<uint32, 4u> c_error_texture_pixel_data{0xFFFF00FFu, 0xFFFF00FFu, 0x00000000u, 0x00000000u};
+		p_out_mngr.builtinAssets.errorTexture = texture_asset_create_from_memory(p_out_mngr, c_errorTextureId, {2u, 2u}, gpu::EFormat::eR8G8B8A8Srgb,
+																				 std::span<const uint8>{
+																					 (uint8 *) c_error_texture_pixel_data.data(),
+																					 c_error_texture_pixel_data.size()
+																				 });
 
-		Vector<uint8> pixel_data_bytes(c_error_texture_pixel_data.size_bytes());
-		std::memcpy(pixel_data_bytes.data(), c_error_texture_pixel_data.data(), c_error_texture_pixel_data.size_bytes());
-
-		p_out_mngr.errorTexturePayload = DecodedTexturePayload{.pixelData = pixel_data_bytes, .extent = {2u, 2u}, .mipLevels = 1u, .format = gpu::EFormat::eR8G8B8A8Srgb};
+		constexpr Array<uint32, 6u> c_default_environment_skybox_pixel_data{0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
+		constexpr Array<uint32, 6u> c_default_environment_diffuse_irradiance_pixel_data{0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF, 0xFFFFFFFF};
+		p_out_mngr.builtinAssets.defaultEnvironment = environment_asset_create_from_memory(p_out_mngr, c_defaultEnvironmentId, 1u, 1u, gpu::EFormat::eR8G8B8A8Srgb,
+																						   std::span<const uint8>{
+																							   (uint8 *) c_default_environment_skybox_pixel_data.data(),
+																							   c_default_environment_skybox_pixel_data.size()
+																						   }, std::span<const uint8>{
+																							   (uint8 *) c_default_environment_diffuse_irradiance_pixel_data.data(),
+																							   c_default_environment_diffuse_irradiance_pixel_data.size()
+																						   });
 	}
 
 	auto asset_mngr_destroy(EditorAssetManager &p_mngr) -> void
@@ -1127,9 +1850,18 @@ namespace tste
 
 		p_mngr.pendingDestroys.clear();
 
+		environment_asset_release(p_mngr, p_mngr.builtinAssets.defaultEnvironment);
+
+		texture_asset_release(p_mngr, p_mngr.builtinAssets.errorTexture);
+
+		p_mngr.environmentAssets.clear();
+		p_mngr.prefabAssets.clear();
 		p_mngr.staticMeshAssets.clear();
 		p_mngr.materialAssets.clear();
 		p_mngr.textureAssets.clear();
+
+		p_mngr.loadedEnvironments.clear();
+		p_mngr.loadedPrefabs.clear();
 		p_mngr.loadedStaticMeshes.clear();
 		p_mngr.loadedMaterials.clear();
 		p_mngr.loadedTextures.clear();
@@ -1168,50 +1900,36 @@ namespace tste
 					_process_completed_static_mesh_job(p_mngr, job);
 					break;
 				}
+				case EAssetType::eEnvironment:
+				{
+					_process_completed_environment_job(p_mngr, job);
+					break;
+				}
 				default: break;
 			}
 
 			_destroy_job_payload(job);
 		}
 
-		// Remove all unused textures
-		for (auto texture_it{p_mngr.loadedTextures.begin()}; texture_it != p_mngr.loadedTextures.end();)
-		{
-			const TextureAsset &asset{p_mngr.textureAssets[texture_it->second]};
-			if (asset.refCount == 0u && asset.state != EAssetState::eLoading && asset.state != EAssetState::eUploadingToGPU)
-			{
-				p_mngr.pendingDestroys.emplace_back(PendingDestroy{p_mngr.frameCounter, static_cast<uint64>(texture_it->second), EAssetType::eTexture});
-				texture_it = p_mngr.loadedTextures.erase(texture_it);
-			}
-			else
-				++texture_it;
+		// Remove all unused assets
+		#define TSTE_REMOVE_UNUSED(__name, __name_upper, __name_plural_upper)\
+		for (auto __name##_it{p_mngr.loaded##__name_plural_upper.begin()}; __name##_it != p_mngr.loaded##__name_plural_upper.end();)\
+		{\
+		const __name_upper##Asset &asset{p_mngr.__name##Assets[__name##_it->second]};\
+		if (asset.refCount == 0u && asset.state != EAssetState::eLoading && asset.state != EAssetState::eUploadingToGPU)\
+		{\
+		p_mngr.pendingDestroys.emplace_back(PendingDestroy{p_mngr.frameCounter, static_cast<uint64>(__name##_it->second), EAssetType::e##__name_upper});\
+		__name##_it = p_mngr.loaded##__name_plural_upper.erase(__name##_it);\
+		}\
+		else\
+		++__name##_it;\
 		}
 
-		// Remove all unused materials
-		for (auto material_it{p_mngr.loadedMaterials.begin()}; material_it != p_mngr.loadedMaterials.end();)
-		{
-			const MaterialAsset &asset{p_mngr.materialAssets[material_it->second]};
-			if (asset.refCount == 0u && asset.state != EAssetState::eLoading && asset.state != EAssetState::eUploadingToGPU)
-			{
-				p_mngr.pendingDestroys.emplace_back(PendingDestroy{p_mngr.frameCounter, static_cast<uint64>(material_it->second), EAssetType::eMaterial});
-				material_it = p_mngr.loadedMaterials.erase(material_it);
-			}
-			else
-				++material_it;
-		}
-
-		// Remove all unused static meshes
-		for (auto static_mesh_it{p_mngr.loadedStaticMeshes.begin()}; static_mesh_it != p_mngr.loadedStaticMeshes.end();)
-		{
-			const StaticMeshAsset &asset{p_mngr.staticMeshAssets[static_mesh_it->second]};
-			if (asset.refCount == 0u && asset.state != EAssetState::eLoading && asset.state != EAssetState::eUploadingToGPU)
-			{
-				p_mngr.pendingDestroys.emplace_back(PendingDestroy{p_mngr.frameCounter, static_cast<uint64>(static_mesh_it->second), EAssetType::eStaticMesh});
-				static_mesh_it = p_mngr.loadedStaticMeshes.erase(static_mesh_it);
-			}
-			else
-				++static_mesh_it;
-		}
+		TSTE_REMOVE_UNUSED(texture, Texture, Textures);
+		TSTE_REMOVE_UNUSED(material, Material, Materials);
+		TSTE_REMOVE_UNUSED(staticMesh, StaticMesh, StaticMeshes);
+		TSTE_REMOVE_UNUSED(prefab, Prefab, Prefabs);
+		TSTE_REMOVE_UNUSED(environment, Environment, Environments);
 
 		for (auto it{p_mngr.pendingDestroys.begin()}; it != p_mngr.pendingDestroys.end();)
 		{
@@ -1375,6 +2093,71 @@ namespace tste
 		_dispatch_texture_load_job(p_mngr, p_id, import_settings, cache_path);
 
 		return true;
+	}
+
+	auto texture_asset_get(EditorAssetManager &p_mngr, TextureAssetHandle p_handle) -> TextureAsset *
+	{
+		return p_mngr.textureAssets.try_get(p_handle);
+	}
+
+	auto texture_asset_get(const EditorAssetManager &p_mngr, TextureAssetHandle p_handle) -> const TextureAsset *
+	{
+		return p_mngr.textureAssets.try_get(p_handle);
+	}
+
+	auto texture_asset_create_from_memory(EditorAssetManager &   p_mngr, AssetID p_id, math::UInt2 p_extent, gpu::EFormat p_format,
+										  std::span<const uint8> p_pixels) -> TextureAssetHandle
+	{
+		const gpu::StateTrackerHandle state_tracker{gpu::state_tracker_register(p_mngr.desc.uploadCtx, 1u)};
+
+		TextureAsset texture_asset{
+			.id = p_id,
+			.refCount = 1u,
+			.state = EAssetState::eUploadingToGPU,
+			.texture = gpu::texture_register_null(p_mngr.desc.gpuCtx),
+			.stateTracker = state_tracker,
+			.shaderReadHeapSlot = gpu::resource_descriptor_heap_alloc_texture_slot(p_mngr.desc.gpuCtx, p_mngr.desc.resourceHeap)
+		};
+
+		const TextureAssetHandle out_handle{p_mngr.textureAssets.emplace(texture_asset)};
+
+		gpu::state_tracker_register_ready_callback(p_mngr.desc.uploadCtx, state_tracker, [out_handle, &p_mngr]() -> void
+		{
+			const auto asset{p_mngr.textureAssets.try_get(out_handle)};
+			if (!asset)
+				return;
+
+			asset->state        = EAssetState::eReady;
+			asset->stateTracker = nullptr;
+		});
+
+		if (p_id != c_invalidAssetId)
+			p_mngr.loadedTextures[p_id] = out_handle;
+
+		gpu::TextureDesc texture_desc{};
+		texture_desc.mipCount    = 1u;
+		texture_desc.extent      = {p_extent.x, p_extent.y, 1u};
+		texture_desc.layerCount  = 1u;
+		texture_desc.type        = gpu::ETextureType::e2D;
+		texture_desc.sampleCount = gpu::ESampleCount::e1;
+		texture_desc.format      = p_format;
+		texture_desc.usage       = gpu::ETextureUsageFlagBits::eSampled | gpu::ETextureUsageFlagBits::eTransferDst;
+
+		// Create the texture and heap slot into the pre-allocated handles
+		gpu::texture_create_into(p_mngr.desc.gpuCtx, texture_asset.texture, texture_desc);
+		gpu::resource_descriptor_heap_write_texture(p_mngr.desc.gpuCtx, p_mngr.desc.resourceHeap, texture_asset.shaderReadHeapSlot, texture_asset.texture, false);
+
+		gpu::BufferTextureCopyRegion copy_region{
+			.bufferOffset = 0ull,
+			.textureOffset = {0, 0, 0},
+			.textureExtent = {0u, 0u, 0u},
+			.textureSubresource = {.mipLevel = 0u, .baseLayer = 0u, .layerCount = 1u}
+		};
+
+		gpu::upload_data_to_textures(p_mngr.desc.uploadCtx, texture_asset.texture,
+									 gpu::TextureUploadDesc{.data = p_pixels.data(), .size = p_pixels.size(), .uploadRegions = copy_region}, texture_asset.stateTracker);
+
+		return out_handle;
 	}
 
 	auto material_asset_acquire(EditorAssetManager &p_mngr, MaterialAssetHandle p_handle) -> void
@@ -1678,5 +2461,161 @@ namespace tste
 
 		const auto &prefab_import_settings{std::get<PrefabImportSettings>(metadata->importSettings)};
 		return &prefab_import_settings.subAssets;
+	}
+
+	auto environment_asset_acquire(EditorAssetManager &p_mngr, EnvironmentAssetHandle p_handle) -> void
+	{
+		EnvironmentAsset &asset{p_mngr.environmentAssets[p_handle]};
+		++asset.refCount;
+	}
+
+	auto environment_asset_release(EditorAssetManager &p_mngr, EnvironmentAssetHandle p_handle) -> void
+	{
+		EnvironmentAsset *asset{p_mngr.environmentAssets.try_get(p_handle)};
+		if (!asset)
+			return;
+
+		TST_ASSERT_MSG(asset->refCount > 0u, "Ref count is 0");
+		--asset->refCount;
+	}
+
+	auto environment_asset_load(EditorAssetManager &p_mngr, AssetID p_id) -> EnvironmentAssetHandle
+	{
+		if (p_id == c_invalidAssetId)
+			return nullptr;
+
+		if (const auto it{p_mngr.loadedEnvironments.find(p_id)}; it != p_mngr.loadedEnvironments.end())
+		{
+			if (const auto asset{p_mngr.environmentAssets.try_get(it->second)})
+			{
+				++asset->refCount;
+				return it->second;
+			}
+		}
+
+		const AssetMetadata *metadata{asset_registry_try_get(p_mngr.registry, p_id)};
+		if (!metadata)
+			return nullptr;
+
+		TST_ASSERT_MSG(metadata->type == EAssetType::eEnvironment, "Environment asset's metadata is of a different type to environment!");
+
+		const EnvironmentImportSettings &import_settings{
+			std::holds_alternative<EnvironmentImportSettings>(metadata->importSettings)
+				? std::get<EnvironmentImportSettings>(metadata->importSettings)
+				: EnvironmentImportSettings{}
+		};
+
+		const gpu::StateTrackerHandle state_tracker{gpu::state_tracker_register(p_mngr.desc.uploadCtx, 1u)};
+
+		EnvironmentAsset out_asset{.id = p_id, .refCount = 1u, .state = EAssetState::eLoading, .stateTracker = state_tracker};
+
+		gpu::texture_register_null_n(p_mngr.desc.gpuCtx, out_asset.textures);
+		gpu::resource_descriptor_heap_alloc_texture_slots(p_mngr.desc.gpuCtx, p_mngr.desc.resourceHeap, out_asset.shaderReadHeapSlots);
+
+		const EnvironmentAssetHandle out_handle{p_mngr.environmentAssets.emplace(out_asset)};
+
+		gpu::state_tracker_register_ready_callback(p_mngr.desc.uploadCtx, state_tracker, [out_handle, &p_mngr]() -> void
+		{
+			const auto asset{p_mngr.environmentAssets.try_get(out_handle)};
+			if (!asset)
+				return;
+
+			asset->state        = EAssetState::eReady;
+			asset->stateTracker = nullptr;
+		});
+
+		p_mngr.loadedEnvironments[p_id] = out_handle;
+
+		const std::filesystem::path cache_path{
+			!p_mngr.desc.cacheDirectory.empty() ? ddc_resolve_path(p_mngr.desc.cacheDirectory, ddc_hash_metadata(*metadata)) : std::filesystem::path{}
+		};
+		_dispatch_environment_load_job(p_mngr, p_id, import_settings, cache_path);
+
+		return out_handle;
+	}
+
+	auto environment_asset_get(EditorAssetManager &p_mngr, EnvironmentAssetHandle p_handle) -> EnvironmentAsset *
+	{
+		return p_mngr.environmentAssets.try_get(p_handle);
+	}
+
+	auto environment_asset_get(const EditorAssetManager &p_mngr, EnvironmentAssetHandle p_handle) -> const EnvironmentAsset *
+	{
+		return p_mngr.environmentAssets.try_get(p_handle);
+	}
+
+	auto environment_asset_create_from_memory(EditorAssetManager &   p_mngr, AssetID p_id, uint32 p_skybox_resolution, uint32 p_diffuse_irradiance_resolution,
+											  gpu::EFormat           p_format, std::span<const uint8> p_skybox_pixels,
+											  std::span<const uint8> p_diffuse_irradiance_pixels) -> EnvironmentAssetHandle
+	{
+		const gpu::StateTrackerHandle state_tracker{gpu::state_tracker_register(p_mngr.desc.uploadCtx, 1u)};
+
+		EnvironmentAsset environment_asset{.id = p_id, .refCount = 1u, .state = EAssetState::eUploadingToGPU, .stateTracker = state_tracker};
+
+		gpu::texture_register_null_n(p_mngr.desc.gpuCtx, environment_asset.textures);
+		gpu::resource_descriptor_heap_alloc_texture_slots(p_mngr.desc.gpuCtx, p_mngr.desc.resourceHeap, environment_asset.shaderReadHeapSlots);
+
+		const EnvironmentAssetHandle out_handle{p_mngr.environmentAssets.emplace(environment_asset)};
+
+		gpu::state_tracker_register_ready_callback(p_mngr.desc.uploadCtx, state_tracker, [out_handle, &p_mngr]() -> void
+		{
+			const auto asset{p_mngr.environmentAssets.try_get(out_handle)};
+			if (!asset)
+				return;
+
+			asset->state        = EAssetState::eReady;
+			asset->stateTracker = nullptr;
+		});
+
+		if (p_id != c_invalidAssetId)
+			p_mngr.loadedEnvironments[p_id] = out_handle;
+
+		TST_EARRAY(gpu::TextureDesc, EEnvironmentMapType) texture_descs;
+		texture_descs[EEnvironmentMapType::eSkybox] = {
+			.extent = {p_skybox_resolution, p_skybox_resolution, 1u},
+			.mipCount = 1u,
+			.layerCount = 6u,
+			.type = gpu::ETextureType::eCube,
+			.sampleCount = gpu::ESampleCount::e1,
+			.format = p_format,
+			.usage = gpu::ETextureUsageFlagBits::eSampled | gpu::ETextureUsageFlagBits::eTransferDst,
+		};
+		texture_descs[EEnvironmentMapType::eDiffuseIrradiance] = {
+			.extent = {p_diffuse_irradiance_resolution, p_diffuse_irradiance_resolution, 1u},
+			.mipCount = 1u,
+			.layerCount = 6u,
+			.type = gpu::ETextureType::eCube,
+			.sampleCount = gpu::ESampleCount::e1,
+			.format = p_format,
+			.usage = gpu::ETextureUsageFlagBits::eSampled | gpu::ETextureUsageFlagBits::eTransferDst,
+		};
+
+		// Create the texture and heap slot into the pre-allocated handles
+		gpu::texture_create_into_n(p_mngr.desc.gpuCtx, texture_descs, environment_asset.textures);
+		gpu::resource_descriptor_heap_write_textures(p_mngr.desc.gpuCtx, p_mngr.desc.resourceHeap, environment_asset.shaderReadHeapSlots, environment_asset.textures,
+													 false, gpu::c_allMipLevels);
+
+		gpu::upload_data_to_textures(p_mngr.desc.uploadCtx, environment_asset.textures, {
+										 gpu::TextureUploadDesc{
+											 .data = p_skybox_pixels.data(),
+											 .size = p_skybox_pixels.size(),
+											 .uploadRegions = gpu::BufferTextureCopyRegion{
+												 .textureOffset = {0, 0, 0},
+												 .textureExtent = {0u, 0u, 0u},
+												 .textureSubresource = {.mipLevel = 0u, .baseLayer = 0u, .layerCount = 6u}
+											 }
+										 },
+										 gpu::TextureUploadDesc{
+											 .data = p_diffuse_irradiance_pixels.data(),
+											 .size = p_diffuse_irradiance_pixels.size(),
+											 .uploadRegions = gpu::BufferTextureCopyRegion{
+												 .textureOffset = {0, 0, 0},
+												 .textureExtent = {0u, 0u, 0u},
+												 .textureSubresource = {.mipLevel = 0u, .baseLayer = 0u, .layerCount = 6u}
+											 }
+										 }
+									 }, state_tracker);
+
+		return out_handle;
 	}
 }

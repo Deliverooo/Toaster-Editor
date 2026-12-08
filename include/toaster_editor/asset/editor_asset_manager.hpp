@@ -2,8 +2,6 @@
 
 #include <filesystem>
 
-#include <toast_gpu/api.hpp>
-
 #include <toast_lib/map.hpp>
 #include <toast_lib/set.hpp>
 #include <toast_lib/pool.hpp>
@@ -11,43 +9,19 @@
 #include <toast_render/mesh.hpp>
 
 #include "asset_registry.hpp"
+#include "ddc.hpp"
 
 namespace tste
 {
+	struct Samplers;
+	struct ShaderLibrary;
+
 	struct CompletedDiskJob
 	{
 		AssetID    assetId{c_invalidAssetId};
 		void *     payload{nullptr};
 		EAssetType type{EAssetType::eMax};
 		bool       success{false};
-	};
-
-	struct DecodedTexturePayload
-	{
-		Vector<uint8> pixelData;
-		math::UInt2   extent{0u, 0u};
-		uint32        mipLevels{1u};
-		gpu::EFormat  format{gpu::EFormat::eUndefined};
-	};
-
-	struct DecodedMaterialPayload
-	{
-		MaterialAssetData assetData{};
-	};
-
-	struct DecodedStaticMeshPayload
-	{
-		Vector<rnd::MeshVertex> vertices;
-		Vector<rnd::Meshlet>    meshlets;
-		Vector<uint32>          meshletVertices;
-		Vector<uint8>           meshletTriangles;
-		Vector<AssetID>         materialIds;
-		math::Float4            boundingSphere{0.0f, 0.0f, 0.0f, 1.0f};
-	};
-
-	struct DecodedPrefabPayload
-	{
-		Vector<PrefabNode> nodes;
 	};
 
 	struct PendingDestroy
@@ -59,6 +33,8 @@ namespace tste
 
 	struct EditorAssetManagerDesc
 	{
+		Samplers *                        samplers{nullptr};
+		ShaderLibrary *                   shaderLib{nullptr};
 		rnd::MaterialManager *            materialMngr{nullptr};
 		rnd::MeshManager *                meshMngr{nullptr};
 		gpu::GPUContext *                 gpuCtx{nullptr};
@@ -66,7 +42,17 @@ namespace tste
 		gpu::UploadContext *              uploadCtx{nullptr};
 		gpu::FrameContext *               frameCtx{nullptr};
 		gpu::ResourceDescriptorHeapHandle resourceHeap{nullptr};
+		gpu::SamplerDescriptorHeapHandle  samplerHeap{nullptr};
 		std::filesystem::path             cacheDirectory;
+	};
+
+	constexpr AssetID c_errorTextureId{1ull};
+	constexpr AssetID c_defaultEnvironmentId{2ull};
+
+	struct BuiltinAssets
+	{
+		TextureAssetHandle     errorTexture;
+		EnvironmentAssetHandle defaultEnvironment;
 	};
 
 	struct EditorAssetManager
@@ -75,15 +61,17 @@ namespace tste
 
 		AssetRegistry registry;
 
-		FixedPool<TextureAsset>    textureAssets;
-		FixedPool<MaterialAsset>   materialAssets;
-		FixedPool<StaticMeshAsset> staticMeshAssets;
-		FixedPool<PrefabAsset>     prefabAssets;
+		FixedPool<TextureAsset>     textureAssets;
+		FixedPool<MaterialAsset>    materialAssets;
+		FixedPool<StaticMeshAsset>  staticMeshAssets;
+		FixedPool<PrefabAsset>      prefabAssets;
+		FixedPool<EnvironmentAsset> environmentAssets;
 
-		UnorderedMap<AssetID, TextureAssetHandle>    loadedTextures;
-		UnorderedMap<AssetID, MaterialAssetHandle>   loadedMaterials;
-		UnorderedMap<AssetID, StaticMeshAssetHandle> loadedStaticMeshes;
-		UnorderedMap<AssetID, PrefabAssetHandle>     loadedPrefabs;
+		UnorderedMap<AssetID, TextureAssetHandle>     loadedTextures;
+		UnorderedMap<AssetID, MaterialAssetHandle>    loadedMaterials;
+		UnorderedMap<AssetID, StaticMeshAssetHandle>  loadedStaticMeshes;
+		UnorderedMap<AssetID, PrefabAssetHandle>      loadedPrefabs;
+		UnorderedMap<AssetID, EnvironmentAssetHandle> loadedEnvironments;
 
 		Vector<PendingDestroy> pendingDestroys;
 		uint64                 frameCounter{0ull};
@@ -95,7 +83,7 @@ namespace tste
 		cnd_t                 toastCnd;
 		UnorderedSet<AssetID> activeToastings;
 
-		DecodedTexturePayload errorTexturePayload;
+		BuiltinAssets builtinAssets;
 	};
 
 	auto asset_mngr_create(EditorAssetManager &p_out_mngr, const EditorAssetManagerDesc &p_desc, const std::filesystem::path &p_root_dir) -> void;
@@ -109,6 +97,12 @@ namespace tste
 
 	auto texture_asset_load(EditorAssetManager &p_mngr, AssetID p_id) -> TextureAssetHandle;
 	auto texture_asset_reimport(EditorAssetManager &p_mngr, AssetID p_id) -> bool;
+
+	auto texture_asset_get(EditorAssetManager &p_mngr, TextureAssetHandle p_handle) -> TextureAsset *;
+	auto texture_asset_get(const EditorAssetManager &p_mngr, TextureAssetHandle p_handle) -> const TextureAsset *;
+
+	auto texture_asset_create_from_memory(EditorAssetManager &   p_mngr, AssetID p_id, math::UInt2 p_extent, gpu::EFormat p_format,
+										  std::span<const uint8> p_pixels) -> TextureAssetHandle;
 
 	#pragma endregion
 
@@ -148,6 +142,23 @@ namespace tste
 	auto prefab_asset_load(EditorAssetManager &p_mngr, AssetID p_id) -> PrefabAssetHandle;
 
 	auto prefab_asset_get_sub_assets(EditorAssetManager &p_mngr, AssetID p_id) -> const Vector<SubAssetEntry> *;
+
+	#pragma endregion
+
+	#pragma region environment asset
+
+	auto environment_asset_acquire(EditorAssetManager &p_mngr, EnvironmentAssetHandle p_handle) -> void;
+	auto environment_asset_release(EditorAssetManager &p_mngr, EnvironmentAssetHandle p_handle) -> void;
+
+	auto environment_asset_load(EditorAssetManager &p_mngr, AssetID p_id) -> EnvironmentAssetHandle;
+	auto environment_asset_reimport(EditorAssetManager &p_mngr, AssetID p_id) -> bool;
+
+	auto environment_asset_get(EditorAssetManager &p_mngr, EnvironmentAssetHandle p_handle) -> EnvironmentAsset *;
+	auto environment_asset_get(const EditorAssetManager &p_mngr, EnvironmentAssetHandle p_handle) -> const EnvironmentAsset *;
+
+	auto environment_asset_create_from_memory(EditorAssetManager &   p_mngr, AssetID p_id, uint32 p_skybox_resolution, uint32 p_diffuse_irradiance_resolution,
+											  gpu::EFormat           p_format, std::span<const uint8> p_skybox_pixels,
+											  std::span<const uint8> p_diffuse_irradiance_pixels) -> EnvironmentAssetHandle;
 
 	#pragma endregion
 }

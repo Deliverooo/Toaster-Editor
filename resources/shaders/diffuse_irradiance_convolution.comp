@@ -10,9 +10,9 @@ layout (descriptor_heap, rgba16f) restrict uniform writeonly imageCube o_Cubemap
 
 layout (push_constant) uniform PushConstants
 {
-    uint32 environmentMapId;
-    uint32 diffuseIrradianceMapId;
-    uint32 samplerId;
+    uint32 environmentMapSlot;
+    uint32 diffuseIrradianceMapSlot;
+    uint32 samplerSlot;
 } pcs;
 
 float3 getCubeMapDirection(int3 p_id, float2 p_size)
@@ -38,7 +38,7 @@ float3 getCubeMapDirection(int3 p_id, float2 p_size)
 void main()
 {
     int3 texel_coord = int3(gl_GlobalInvocationID.xyz);
-    int2 image_size = imageSize(o_Cubemap[pcs.diffuseIrradianceMapId]);
+    int2 image_size = imageSize(o_Cubemap[pcs.diffuseIrradianceMapSlot]);
     if (texel_coord.x >= image_size.x || texel_coord.y >= image_size.y) return;
 
     float3 normal = getCubeMapDirection(texel_coord, image_size);
@@ -59,12 +59,12 @@ void main()
             float3 tangent_sample = float3(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta));
             float3 sample_vec = tangent_sample.x * right + tangent_sample.y * up + tangent_sample.z * normal;
 
-            irradiance += texture(samplerCube(textureCubeHeap[pcs.environmentMapId], samplerHeap[pcs.samplerId]), sample_vec).rgb * cos(theta) * sin(theta);
+            irradiance += texture(samplerCube(textureCubeHeap[pcs.environmentMapSlot], samplerHeap[pcs.samplerSlot]), sample_vec).rgb * cos(theta) * sin(theta);
             num_samples++;
         }
     }
 
     irradiance = PI * irradiance * (1.0f / num_samples);
 
-    imageStore(o_Cubemap[pcs.diffuseIrradianceMapId], texel_coord, float4(irradiance, 1.0f));
+    imageStore(o_Cubemap[pcs.diffuseIrradianceMapSlot], texel_coord, float4(irradiance, 1.0f));
 }

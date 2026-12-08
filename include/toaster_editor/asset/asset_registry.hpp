@@ -17,6 +17,8 @@ namespace tste
 			return EAssetType::eMaterial;
 		if (p_extension == ".gltf" || p_extension == ".glb")
 			return EAssetType::ePrefab;
+		if (p_extension == ".hdr" || p_extension == ".exr")
+			return EAssetType::eEnvironment;
 
 		return EAssetType::eMax;
 	}

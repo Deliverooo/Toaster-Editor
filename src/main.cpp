@@ -96,7 +96,7 @@ TST_OS_WINMAIN()
 		tste::PFFArray<gpu::CommandListHandle>      command_lists;
 		for (uint32 i{0u}; i < tste::c_maxFramesInFlight; ++i)
 		{
-			command_allocators[i] = gpu::cmd_allocator_create(app.gpuCtx, gpu::EQueueType::eGraphics);
+			command_allocators[i] = gpu::cmd_allocator_get_or_create(app.gpuCtx, gpu::EQueueType::eGraphics);
 			gpu::cmd_list_allocate_n(app.gpuCtx, command_allocators[i], std::span<gpu::CommandListHandle>{&command_lists[i], 1ull});
 		}
 
@@ -173,9 +173,13 @@ TST_OS_WINMAIN()
 			app.frameIndex = (app.frameIndex + 1u) % tste::c_maxFramesInFlight;
 		}
 
-		gpu::wait_idle(app.gpuCtx); // Wait for the commands lists to finish before destroying the allocators
-		for (const gpu::CommandAllocatorHandle alloc: command_allocators)
-			gpu::cmd_allocator_destroy(app.gpuCtx, alloc);
+		gpu::wait_queue_idle(app.gpuCtx, gpu::EQueueType::eGraphics); // Wait for the commands lists to finish before destroying the allocators
+
+		for (uint32 i{0u}; i < tste::c_maxFramesInFlight; ++i)
+		{
+			gpu::cmd_list_free(app.gpuCtx, command_allocators[i], command_lists[i]);
+			gpu::cmd_allocator_destroy(app.gpuCtx, command_allocators[i]);
+		}
 
 		gpu::poll_uploads(app.uploadCtx);
 

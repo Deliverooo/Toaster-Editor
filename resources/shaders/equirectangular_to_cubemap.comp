@@ -8,12 +8,12 @@ layout (descriptor_heap, rgba16f) uniform writeonly imageCube o_Cubemap[];
 
 layout (push_constant) uniform PushData
 {
-    uint32 inEquirectangularMap;
-    uint32 outCubemap;
-    uint32 samplerId;
+    uint32 inEquirectangularMapSlot;
+    uint32 outCubemapSlot;
+    uint32 samplerSlot;
 } pcs;
 
-layout (local_size_x = WARP_SIZE, local_size_y = WARP_SIZE, local_size_y = 1u) in;
+layout (local_size_x = WARP_SIZE, local_size_y = WARP_SIZE, local_size_z = 1u) in;
 
 float3 getCubemapDirection(float2 p_uv, uint32 p_face)
 {
@@ -34,7 +34,7 @@ float3 getCubemapDirection(float2 p_uv, uint32 p_face)
 
 void main()
 {
-    uint2 cubemap_size = imageSize(o_Cubemap[pcs.outCubemap]).xy;
+    uint2 cubemap_size = imageSize(o_Cubemap[pcs.outCubemapSlot]).xy;
     uint3 pixel_coord = gl_GlobalInvocationID;
 
     // I don't want to know what happens if you write outside of the cubemap texture
@@ -57,9 +57,9 @@ void main()
     float2 uv = float2(azmulith / (2.0f * PI) + 0.5f, polar / PI + 0.5f);
     uv.y *= -1.0f; // Vulkan is wierd
 
-    float4 colour = SAMPLE_TEXTURE(pcs.inEquirectangularMap, pcs.samplerId, uv);
+    float4 colour = SAMPLE_TEXTURE(pcs.inEquirectangularMapSlot, pcs.samplerSlot, uv);
 
     colour.rgb /= colour.rgb + float3(1.0f); // Colour correction
 
-    imageStore(o_Cubemap[pcs.outCubemap], int3(pixel_coord), colour);
+    imageStore(o_Cubemap[pcs.outCubemapSlot], int3(pixel_coord), colour);
 }

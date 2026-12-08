@@ -5,7 +5,7 @@
 #include <toast_render/mesh.hpp>
 #include <toast_lib/string.hpp>
 
-#include "../tste_common.hpp"
+#include "toaster_editor/tste_common.hpp"
 
 using namespace toaster;
 
@@ -26,11 +26,12 @@ namespace tste
 
 	enum class EAssetType : uint8
 	{
-		eTexture    = 0u,
-		eMaterial   = 1u,
-		eStaticMesh = 2u,
-		ePrefab     = 3u,
-		eMax        = 4u
+		eTexture     = 0u,
+		eMaterial    = 1u,
+		eStaticMesh  = 2u,
+		ePrefab      = 3u,
+		eEnvironment = 4u,
+		eMax         = 5u
 	};
 
 	constexpr auto asset_type_to_string(EAssetType p_type) -> CString
@@ -41,6 +42,7 @@ namespace tste
 			case EAssetType::eMaterial: return "Material";
 			case EAssetType::eStaticMesh: return "StaticMesh";
 			case EAssetType::ePrefab: return "Prefab";
+			case EAssetType::eEnvironment: return "Environment";
 			case EAssetType::eMax: ;
 			default: return "???";
 		}
@@ -56,6 +58,8 @@ namespace tste
 			return EAssetType::eStaticMesh;
 		if (p_str == "Prefab")
 			return EAssetType::ePrefab;
+		if (p_str == "Environment")
+			return EAssetType::eEnvironment;
 
 		return EAssetType::eMax;
 	}
@@ -69,10 +73,12 @@ namespace tste
 		eFailed
 	};
 
-	TST_DECLARE_HANDLE(TextureAsset, );
+	TST_DECLARE_HANDLE(TextureAsset,);
 
 	struct TextureAsset
 	{
+		static constexpr EAssetType assetType{EAssetType::eTexture};
+
 		AssetID id{c_invalidAssetId};
 
 		uint32      refCount{0u};
@@ -83,7 +89,7 @@ namespace tste
 		uint32                  shaderReadHeapSlot{UINT32_MAX};
 	};
 
-	TST_DECLARE_HANDLE(MaterialAsset, );
+	TST_DECLARE_HANDLE(MaterialAsset,);
 
 	// Used in the serialisation and deserialisation of materials, it is not stored anywhere in the assets
 	struct MaterialAssetData
@@ -97,6 +103,8 @@ namespace tste
 
 	struct MaterialAsset
 	{
+		static constexpr EAssetType assetType{EAssetType::eMaterial};
+
 		AssetID id{c_invalidAssetId};
 
 		uint32      refCount{0u};
@@ -106,10 +114,12 @@ namespace tste
 		rnd::PerMaterialTextureArray<TextureAssetHandle> textureDeps{};
 	};
 
-	TST_DECLARE_HANDLE(StaticMeshAsset, );
+	TST_DECLARE_HANDLE(StaticMeshAsset,);
 
 	struct StaticMeshAsset
 	{
+		static constexpr EAssetType assetType{EAssetType::eStaticMesh};
+
 		AssetID id{c_invalidAssetId};
 
 		uint32      refCount{0u};
@@ -140,15 +150,36 @@ namespace tste
 		float32      pointLightIntensity{1.0f};
 	};
 
-	TST_DECLARE_HANDLE(PrefabAsset, );
+	TST_DECLARE_HANDLE(PrefabAsset,);
 
 	struct PrefabAsset
 	{
+		static constexpr EAssetType assetType{EAssetType::ePrefab};
+
 		AssetID id{c_invalidAssetId};
 
 		uint32      refCount{0u};
 		EAssetState state{EAssetState::eUnloaded};
 
 		Vector<PrefabNode> nodes;
+	};
+
+	TST_DECLARE_HANDLE(EnvironmentAsset,);
+
+	enum class EEnvironmentMapType : uint8 { eSkybox = 0u, eDiffuseIrradiance = 1u, eMax = 2u };
+
+	struct EnvironmentAsset
+	{
+		static constexpr EAssetType assetType{EAssetType::eEnvironment};
+
+		AssetID id{c_invalidAssetId};
+
+		uint32      refCount{0u};
+		EAssetState state{EAssetState::eUnloaded};
+
+		TST_EARRAY(gpu::TextureHandle, EEnvironmentMapType) textures;
+		TST_EARRAY(uint32, EEnvironmentMapType)             shaderReadHeapSlots;
+
+		gpu::StateTrackerHandle stateTracker{nullptr};
 	};
 }

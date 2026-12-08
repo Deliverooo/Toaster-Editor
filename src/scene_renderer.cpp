@@ -24,7 +24,7 @@ namespace tste
 		p_out_scene_renderer.renderAreaSize = p_desc.initialSize;
 		p_out_scene_renderer.oitBufferSize  = sizeof(OITPixel) * static_cast<uint64>(p_desc.initialSize.x) * static_cast<uint64>(p_desc.initialSize.y);
 
-		gpu::GPUContext *gpu_ctx{p_out_scene_renderer.scene->environmentCtx->gpuCtx};
+		gpu::GPUContext *gpu_ctx{p_out_scene_renderer.scene->assetMngr->desc.gpuCtx};
 
 		constexpr gpu::BufferDesc indirect_buffer_desc{
 			.size = sizeof(DrawMeshTasksIndirectCountCommand) * c_maxDrawCalls,
@@ -71,18 +71,18 @@ namespace tste
 
 		gpu::texture_create_n(gpu_ctx, attachment_descs, p_out_scene_renderer.attachments);
 
-		p_out_scene_renderer.colourAttachmentHeapSlot = gpu::resource_descriptor_heap_alloc_texture_slot(gpu_ctx, p_scene.environmentCtx->resourceHeap);
-		gpu::resource_descriptor_heap_write_texture(gpu_ctx, p_scene.environmentCtx->resourceHeap, p_out_scene_renderer.colourAttachmentHeapSlot,
+		p_out_scene_renderer.colourAttachmentHeapSlot = gpu::resource_descriptor_heap_alloc_texture_slot(gpu_ctx, p_scene.assetMngr->desc.resourceHeap);
+		gpu::resource_descriptor_heap_write_texture(gpu_ctx, p_scene.assetMngr->desc.resourceHeap, p_out_scene_renderer.colourAttachmentHeapSlot,
 													p_out_scene_renderer.attachments[SceneRenderer::EAttachmentType::eColour], false);
 	}
 
 	auto scene_renderer_destroy(SceneRenderer &p_scene_renderer) -> void
 	{
-		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->environmentCtx->gpuCtx};
+		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->assetMngr->desc.gpuCtx};
 
 		gpu::texture_destroy_n(gpu_ctx, p_scene_renderer.attachments);
 
-		gpu::resource_descriptor_heap_free_texture_slot(gpu_ctx, p_scene_renderer.scene->environmentCtx->resourceHeap, p_scene_renderer.colourAttachmentHeapSlot);
+		gpu::resource_descriptor_heap_free_texture_slot(gpu_ctx, p_scene_renderer.scene->assetMngr->desc.resourceHeap, p_scene_renderer.colourAttachmentHeapSlot);
 
 		gpu::buffer_destroy_n(gpu_ctx, p_scene_renderer.oitBuffers);
 		gpu::buffer_destroy_n(gpu_ctx, p_scene_renderer.countBuffers);
@@ -92,7 +92,7 @@ namespace tste
 
 	auto scene_renderer_on_resize(SceneRenderer &p_scene_renderer, math::UInt2 p_new_size) -> void
 	{
-		gpu::GPUContext *  gpu_ctx{p_scene_renderer.scene->environmentCtx->gpuCtx};
+		gpu::GPUContext *  gpu_ctx{p_scene_renderer.scene->assetMngr->desc.gpuCtx};
 		gpu::FrameContext *frame_ctx{p_scene_renderer.frameCtx};
 
 		p_scene_renderer.renderAreaSize = p_new_size;
@@ -132,16 +132,16 @@ namespace tste
 
 		gpu::texture_create_n(gpu_ctx, attachment_descs, p_scene_renderer.attachments);
 
-		gpu::defer_texture_heap_slot_freeing_n(frame_ctx, p_scene_renderer.scene->environmentCtx->resourceHeap, p_scene_renderer.colourAttachmentHeapSlot);
-		p_scene_renderer.colourAttachmentHeapSlot = gpu::resource_descriptor_heap_alloc_texture_slot(gpu_ctx, p_scene_renderer.scene->environmentCtx->resourceHeap);
+		gpu::defer_texture_heap_slot_freeing_n(frame_ctx, p_scene_renderer.scene->assetMngr->desc.resourceHeap, p_scene_renderer.colourAttachmentHeapSlot);
+		p_scene_renderer.colourAttachmentHeapSlot = gpu::resource_descriptor_heap_alloc_texture_slot(gpu_ctx, p_scene_renderer.scene->assetMngr->desc.resourceHeap);
 
-		gpu::resource_descriptor_heap_write_texture(gpu_ctx, p_scene_renderer.scene->environmentCtx->resourceHeap, p_scene_renderer.colourAttachmentHeapSlot,
+		gpu::resource_descriptor_heap_write_texture(gpu_ctx, p_scene_renderer.scene->assetMngr->desc.resourceHeap, p_scene_renderer.colourAttachmentHeapSlot,
 													p_scene_renderer.attachments[SceneRenderer::EAttachmentType::eColour], false);
 	}
 
 	auto scene_renderer_setup_render_state(SceneRenderer &p_scene_renderer, gpu::CommandListHandle p_cmd) -> void
 	{
-		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->environmentCtx->gpuCtx};
+		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->assetMngr->desc.gpuCtx};
 
 		gpu::cmd_set_primitive_topology(gpu_ctx, p_cmd, gpu::EPrimitiveTopology::eTriangleList);
 		gpu::cmd_set_primitive_restart(gpu_ctx, p_cmd, false);
@@ -164,7 +164,7 @@ namespace tste
 
 	auto scene_renderer_execute_skybox_pass(SceneRenderer &p_scene_renderer, const SkyboxPassExecutionInfo &p_execution_info) -> void
 	{
-		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->environmentCtx->gpuCtx};
+		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->assetMngr->desc.gpuCtx};
 
 		gpu::RenderingInfo rendering_info{};
 		rendering_info.colourAttachments = {
@@ -200,7 +200,22 @@ namespace tste
 		gpu::cmd_set_depth_state(gpu_ctx, p_execution_info.cmd, false, false);
 		gpu::cmd_set_colour_write_enable(gpu_ctx, p_execution_info.cmd, {true});
 
-		const Environment &environment{p_scene_renderer.scene->environmentCtx->environments[p_scene_renderer.scene->currentEnvironment]};
+		uint32                  skybox_heap_slot{UINT32_MAX};
+		const EnvironmentAsset *environment{environment_asset_get(*p_scene_renderer.scene->assetMngr, p_scene_renderer.scene->currentEnvironment)};
+
+		if (!environment || environment->state != EAssetState::eReady)
+		{
+			const EnvironmentAsset *default_environment{
+				environment_asset_get(*p_scene_renderer.scene->assetMngr, p_scene_renderer.scene->assetMngr->builtinAssets.defaultEnvironment)
+			};
+
+			skybox_heap_slot = default_environment->shaderReadHeapSlots[EEnvironmentMapType::eSkybox];
+		}
+		else
+		{
+			skybox_heap_slot = environment->shaderReadHeapSlots[EEnvironmentMapType::eSkybox];
+		}
+
 		struct PushData
 		{
 			uintptr cameraBuffer;
@@ -210,7 +225,7 @@ namespace tste
 		PushData push_data{};
 		push_data.cameraBuffer = p_execution_info.cameraBufferAddress;
 		push_data.samplerId    = p_scene_renderer.samplers->heapSlots[ESamplerType::eTextureSamplerLinear];
-		push_data.skyboxMap    = environment.shaderReadHeapSlots[EEnvironmentMapType::eSkybox];
+		push_data.skyboxMap    = skybox_heap_slot;
 
 		gpu::cmd_push_data(gpu_ctx, p_execution_info.cmd, push_data);
 		gpu::cmd_draw_mesh_tasks(gpu_ctx, p_execution_info.cmd, 1u, 1u, 1u);
@@ -220,7 +235,7 @@ namespace tste
 	auto scene_renderer_execute_object_culling_pre_pass(const SceneRenderer &p_scene_renderer, const ObjectCullingPrePassExecutionInfo &p_execution_info,
 														uint32 &             p_out_active_object_count) -> void
 	{
-		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->environmentCtx->gpuCtx};
+		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->assetMngr->desc.gpuCtx};
 
 		const uint32                 frame_index{p_execution_info.frameIndex};
 		const gpu::CommandListHandle cmd{p_execution_info.cmd};
@@ -295,7 +310,7 @@ namespace tste
 
 	auto scene_renderer_execute_depth_pre_pass(SceneRenderer &p_scene_renderer, const DepthPrePassExecutionInfo &p_execution_info) -> void
 	{
-		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->environmentCtx->gpuCtx};
+		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->assetMngr->desc.gpuCtx};
 
 		const uint32 frame_index{p_execution_info.frameIndex};
 
@@ -373,7 +388,7 @@ namespace tste
 
 	auto scene_renderer_execute_opaque_geometry_pass(SceneRenderer &p_scene_renderer, const GeometryPassExecutionInfo &p_execution_info) -> void
 	{
-		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->environmentCtx->gpuCtx};
+		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->assetMngr->desc.gpuCtx};
 
 		const uint32 frame_index{p_execution_info.frameIndex};
 
@@ -408,7 +423,7 @@ namespace tste
 		gpu::cmd_set_depth_state(gpu_ctx, p_execution_info.cmd, true, false);
 		gpu::cmd_set_colour_write_enable(gpu_ctx, p_execution_info.cmd, {true});
 
-		const Environment &environment{p_scene_renderer.scene->environmentCtx->environments[p_scene_renderer.scene->currentEnvironment]};
+		const EnvironmentAsset *environment{environment_asset_get(*p_scene_renderer.scene->assetMngr, p_scene_renderer.scene->currentEnvironment)};
 
 		struct PushData
 		{
@@ -439,7 +454,7 @@ namespace tste
 		push_data.materialTableBuffer          = p_execution_info.materialTableBufferAddress;
 		push_data.pointLightBuffer             = p_execution_info.pointLightBufferAddress;
 		push_data.indirectBuffer               = gpu::buffer_get_address(gpu_ctx, p_scene_renderer.indirectBuffers[frame_index]);
-		push_data.diffuseIrradianceMapHeapSlot = environment.shaderReadHeapSlots[EEnvironmentMapType::eDiffuseIrradiance];
+		push_data.diffuseIrradianceMapHeapSlot = environment->shaderReadHeapSlots[EEnvironmentMapType::eDiffuseIrradiance];
 		push_data.samplerId                    = p_scene_renderer.samplers->heapSlots[ESamplerType::eTextureSamplerLinear];
 		push_data.isTransparentPass            = false;
 		push_data.activePointLightCount        = p_execution_info.activePointLightCount;
@@ -457,7 +472,7 @@ namespace tste
 
 	auto scene_renderer_execute_transparent_geometry_pass(SceneRenderer &p_scene_renderer, const TransparentGeometryPassExecutionInfo &p_execution_info) -> void
 	{
-		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->environmentCtx->gpuCtx};
+		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->assetMngr->desc.gpuCtx};
 
 		const uint32 frame_index{p_execution_info.frameIndex};
 
@@ -497,7 +512,7 @@ namespace tste
 			gpu::cmd_set_depth_state(gpu_ctx, p_execution_info.cmd, true, false);
 			gpu::cmd_set_colour_write_enable(gpu_ctx, p_execution_info.cmd, {false});
 
-			const Environment &environment{p_scene_renderer.scene->environmentCtx->environments[p_scene_renderer.scene->currentEnvironment]};
+			const EnvironmentAsset *environment{environment_asset_get(*p_scene_renderer.scene->assetMngr, p_scene_renderer.scene->currentEnvironment)};
 
 			struct PushData
 			{
@@ -528,7 +543,7 @@ namespace tste
 			push_data.materialTableBuffer          = p_execution_info.materialTableBufferAddress;
 			push_data.pointLightBuffer             = p_execution_info.pointLightBufferAddress;
 			push_data.indirectBuffer               = gpu::buffer_get_address(gpu_ctx, p_scene_renderer.indirectBuffers[frame_index]);
-			push_data.diffuseIrradianceMapHeapSlot = environment.shaderReadHeapSlots[EEnvironmentMapType::eDiffuseIrradiance];
+			push_data.diffuseIrradianceMapHeapSlot = environment->shaderReadHeapSlots[EEnvironmentMapType::eDiffuseIrradiance];
 			push_data.samplerId                    = p_scene_renderer.samplers->heapSlots[ESamplerType::eTextureSamplerLinear];
 			push_data.isTransparentPass            = true;
 			push_data.activePointLightCount        = p_execution_info.activePointLightCount;
@@ -547,7 +562,7 @@ namespace tste
 
 	auto scene_renderer_execute_OIT_resolve_pass(SceneRenderer &p_scene_renderer, const OITResolvePassExecutionInfo &p_execution_info) -> void
 	{
-		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->environmentCtx->gpuCtx};
+		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->assetMngr->desc.gpuCtx};
 
 		const uint32 frame_index{p_execution_info.frameIndex};
 
@@ -608,7 +623,7 @@ namespace tste
 
 	auto scene_renderer_execute_composite_pass(SceneRenderer &p_scene_renderer, const CompositePassExecutionInfo &p_execution_info) -> void
 	{
-		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->environmentCtx->gpuCtx};
+		gpu::GPUContext *gpu_ctx{p_scene_renderer.scene->assetMngr->desc.gpuCtx};
 
 		gpu::TextureMemoryBarrier texture_memory_barrier{};
 		texture_memory_barrier.texture       = p_scene_renderer.attachments[SceneRenderer::EAttachmentType::eColour];

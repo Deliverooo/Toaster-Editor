@@ -4,8 +4,6 @@
 #include <print>
 #include <thread>
 
-#include "toaster_editor/asset/editor_asset_manager.hpp"
-
 namespace tste
 {
 	constexpr uint64 c_fnv1aOffsetBasis{14695981039346656037ull};
@@ -47,6 +45,11 @@ namespace tste
 			{
 				_fnv1a_append(out_hash, p_import_settings.srgb);
 				_fnv1a_append(out_hash, p_import_settings.generateMips);
+			}
+			if constexpr (std::is_same_v<Settings, EnvironmentImportSettings>)
+			{
+				_fnv1a_append(out_hash, p_import_settings.skyboxResolution);
+				_fnv1a_append(out_hash, p_import_settings.diffuseIrradianceResolution);
 			}
 		}, p_metadata.importSettings);
 
@@ -115,20 +118,15 @@ namespace tste
 			.magic = TST_ENUM_VAL(EToastedAssetMagic::eTexture),
 			.version = c_ddcVersion,
 			.assetId = p_id,
-			.payloadSize = sizeof(ToastedTextureHeader) + p_payload.pixelData.size()
+			.payloadSize = sizeof(ToastedTextureHeader) + p_payload.ktxDataSize
 		};
 
-		const ToastedTextureHeader texture_header{
-			.extent = p_payload.extent,
-			.mipLevels = p_payload.mipLevels,
-			.format = p_payload.format,
-			.pixelDataSize = p_payload.pixelData.size()
-		};
+		const ToastedTextureHeader texture_header{.ktxPayloadSize = p_payload.ktxDataSize};
 
 		const Array<std::span<const uint8>, 3u> file_data{
 			std::span{reinterpret_cast<const uint8 *>(&base_header), sizeof(ToastedAssetBaseHeader)},
 			std::span{reinterpret_cast<const uint8 *>(&texture_header), sizeof(ToastedTextureHeader)},
-			std::span{p_payload.pixelData.data(), p_payload.pixelData.size()}
+			std::span{p_payload.ktxData, p_payload.ktxDataSize}
 		};
 
 		return ddc_write_atomic(p_dst_path, file_data);
@@ -150,17 +148,15 @@ namespace tste
 
 		ToastedTextureHeader texture_header{};
 		in_file.read(reinterpret_cast<char *>(&texture_header), sizeof(ToastedTextureHeader));
-		if (!in_file.good() || base_header.payloadSize != (sizeof(ToastedTextureHeader) + texture_header.pixelDataSize))
+		if (!in_file.good() || base_header.payloadSize != (sizeof(ToastedTextureHeader) + texture_header.ktxPayloadSize))
 			return false;
 
-		p_out_payload.extent    = texture_header.extent;
-		p_out_payload.mipLevels = texture_header.mipLevels;
-		p_out_payload.format    = texture_header.format;
-		p_out_payload.pixelData.resize(texture_header.pixelDataSize);
+		p_out_payload.ktxData     = static_cast<uint8 *>(TST_MALLOC(texture_header.ktxPayloadSize));
+		p_out_payload.ktxDataSize = texture_header.ktxPayloadSize;
 
-		if (texture_header.pixelDataSize > 0ull)
+		if (texture_header.ktxPayloadSize > 0ull)
 		{
-			in_file.read(reinterpret_cast<char *>(p_out_payload.pixelData.data()), static_cast<std::streamsize>(texture_header.pixelDataSize));
+			in_file.read(reinterpret_cast<char *>(p_out_payload.ktxData), static_cast<std::streamsize>(texture_header.ktxPayloadSize));
 			if (!in_file.good())
 				return false;
 		}
@@ -447,5 +443,72 @@ namespace tste
 		}
 
 		return cursor == stream_size;
+	}
+
+	auto environment_binary_serialise(const std::filesystem::path &p_dst_path, AssetID p_id, const DecodedEnvironmentPayload &p_payload) -> bool
+	{
+		const ToastedAssetBaseHeader base_header{
+			.magic = TST_ENUM_VAL(EToastedAssetMagic::eEnvironment),
+			.version = c_ddcVersion,
+			.assetId = p_id,
+			.payloadSize = sizeof(ToastedEnvironmentHeader) + p_payload.skyboxDataSize + p_payload.diffuseIrradianceDataSize
+		};
+
+		const ToastedEnvironmentHeader environment_header{
+			.skyboxPayloadSize = p_payload.skyboxDataSize,
+			.diffuseIrradiancePayloadSize = p_payload.diffuseIrradianceDataSize
+		};
+
+		const Array<std::span<const uint8>, 4u> file_data{
+			std::span{reinterpret_cast<const uint8 *>(&base_header), sizeof(ToastedAssetBaseHeader)},
+			std::span{reinterpret_cast<const uint8 *>(&environment_header), sizeof(ToastedEnvironmentHeader)},
+			std::span{p_payload.skyboxData, p_payload.skyboxDataSize},
+			std::span{p_payload.diffuseIrradianceData, p_payload.diffuseIrradianceDataSize},
+		};
+
+		return ddc_write_atomic(p_dst_path, file_data);
+	}
+
+	auto environment_binary_deserialise(const std::filesystem::path &p_src_path, DecodedEnvironmentPayload &p_out_payload) -> bool
+	{
+		std::ifstream in_file{p_src_path, std::ios::in | std::ios::binary};
+		if (!in_file.is_open())
+			return false;
+
+		ToastedAssetBaseHeader base_header{};
+		in_file.read(reinterpret_cast<char *>(&base_header), sizeof(ToastedAssetBaseHeader));
+		if (!in_file.good() || base_header.magic != TST_ENUM_VAL(EToastedAssetMagic::eEnvironment) || base_header.version != c_ddcVersion || base_header.payloadSize <
+			sizeof(ToastedEnvironmentHeader))
+		{
+			return false;
+		}
+
+		ToastedEnvironmentHeader environment_header{};
+		in_file.read(reinterpret_cast<char *>(&environment_header), sizeof(ToastedEnvironmentHeader));
+		if (!in_file.good() || base_header.payloadSize != (sizeof(ToastedEnvironmentHeader) + environment_header.skyboxPayloadSize + environment_header.
+														   diffuseIrradiancePayloadSize))
+			return false;
+
+		p_out_payload.skyboxData     = static_cast<uint8 *>(TST_MALLOC(environment_header.skyboxPayloadSize));
+		p_out_payload.skyboxDataSize = environment_header.skyboxPayloadSize;
+
+		p_out_payload.diffuseIrradianceData     = static_cast<uint8 *>(TST_MALLOC(environment_header.diffuseIrradiancePayloadSize));
+		p_out_payload.diffuseIrradianceDataSize = environment_header.diffuseIrradiancePayloadSize;
+
+		if (environment_header.skyboxPayloadSize > 0ull)
+		{
+			in_file.read(reinterpret_cast<char *>(p_out_payload.skyboxData), static_cast<std::streamsize>(environment_header.skyboxPayloadSize));
+			if (!in_file.good())
+				return false;
+		}
+
+		if (environment_header.diffuseIrradiancePayloadSize > 0ull)
+		{
+			in_file.read(reinterpret_cast<char *>(p_out_payload.diffuseIrradianceData), static_cast<std::streamsize>(environment_header.diffuseIrradiancePayloadSize));
+			if (!in_file.good())
+				return false;
+		}
+
+		return true;
 	}
 }
