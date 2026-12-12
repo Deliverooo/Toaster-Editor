@@ -1,6 +1,9 @@
 #include <chrono>
 
 #include "toaster_editor/tste_layer.hpp"
+#include "toaster_editor/ui/ui_core.hpp"
+
+#include <backends/imgui_impl_toaster.h>
 
 #include <toast_os/console.hpp>
 #include <toast_os/entry_points.hpp>
@@ -14,6 +17,8 @@
 #include <toast_render/material.hpp>
 #include <toast_render/mesh.hpp>
 #include <toast_render/transform.hpp>
+
+#include "backends/imgui_impl_glfw.h"
 
 TST_OS_WINMAIN()
 {
@@ -85,10 +90,37 @@ TST_OS_WINMAIN()
 		{
 			tste::tste_on_render(p_app, *static_cast<tste::TSTELayer *>(p_layer), p_cmd);
 		};
+		app_layer.onUIRenderFn = +[](tste::Application &p_app, void *p_layer, gpu::CommandListHandle p_cmd) -> void
+		{
+			tste::tste_on_ui_render(p_app, *static_cast<tste::TSTELayer *>(p_layer), p_cmd);
+		};
 		app_layer.onEventFn = +[](tste::Application &p_app, void *p_layer, knl::Event &p_event) -> void
 		{
 			tste::tste_on_event(p_app, *static_cast<tste::TSTELayer *>(p_layer), p_event);
 		};
+
+		ig::SetAllocatorFunctions([](uint64 p_size, void *) -> void *
+								  {
+									  return TST_MALLOC(p_size);
+								  }, [](void *p_ptr, void *) -> void
+								  {
+									  TST_FREE(p_ptr);
+								  });
+
+		(void) ig::CreateContext();
+		ImGui_ImplToaster_InitInfo imgui_toaster_init_info{
+			.gpuCtx = app.gpuCtx,
+			.frameCtx = app.frameCtx,
+			.uploadCtx = app.uploadCtx,
+			.resourceHeap = app.resourceHeap,
+			.samplerHeap = app.samplerHeap,
+		};
+		ImGui_ImplToaster_Init(imgui_toaster_init_info);
+		ImGui_ImplGlfw_InitForVulkan(app.window.window, true);
+
+		auto &io{ImGui::GetIO()};
+		io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
+		io.ConfigFlags |= ImGuiConfigFlags_ViewportsEnable;
 
 		tste::application_layer_init(app, c_tste_layer_index);
 
@@ -100,42 +132,40 @@ TST_OS_WINMAIN()
 			gpu::cmd_list_allocate_n(app.gpuCtx, command_allocators[i], std::span<gpu::CommandListHandle>{&command_lists[i], 1ull});
 		}
 
-		static constexpr uint32 c_framerate{360u}; // TODO: Set to the monitor's refresh rate
+		static constexpr uint32 c_framerate{gpu::c_uncappedFramerate}; // TODO: Set to the monitor's refresh rate
 
 		auto last_time{std::chrono::steady_clock::now()};
 		gpu::swapchain_set_max_framerate(app.gpuCtx, app.window.swapchain, c_framerate);
 
 		while (app.isRunning)
 		{
-			{
-				TSTE_PROFILE_SCP_N("swapchain_wait_for_framerate");
-				// gpu::swapchain_wait_for_framerate(app.gpuCtx, app.window.swapchain);
-			}
+			gpu::swapchain_wait_for_framerate(app.gpuCtx, app.window.swapchain); // vkLatencySleepNV + vkWaitSemaphores
 			gpu::swapchain_set_frame_marker(app.gpuCtx, app.window.swapchain, gpu::EFrameMarker::eInputSample);
 
 			if (!knl::window_process_messages(app.window)) // glfwPollEvents. returns !glfwWindowShouldClose(...);
 				break;
-			// Returns false if the window is either an invalid size or the swapchain failed to recreate
+
 			if (!knl::window_check_for_resize(app.window))
 				continue;
 
 			gpu::poll_uploads(app.uploadCtx);
 			gpu::begin_frame(app.frameCtx, app.frameIndex);
-
 			auto                           current_time{std::chrono::steady_clock::now()};
 			std::chrono::duration<float32> elapsed{current_time - last_time};
 			app.deltaTime = elapsed.count();
 			last_time     = current_time;
 
-			const gpu::CommandListHandle cmd{command_lists[app.frameIndex]};
+			if (!knl::window_begin_frame(app.window)) // Attempts to acquire the image
+			{
+				TST_LOG_WARN("Failed to acquire swapchain image. Skipping frame...");
+				continue;
+			}
+
+			gpu::CommandListHandle &cmd{command_lists[app.frameIndex]};
 			gpu::cmd_allocator_reset(app.gpuCtx, command_allocators[app.frameIndex]);
 			gpu::cmd_list_open(app.gpuCtx, cmd);
 
-			if (!knl::window_begin_frame(app.window, cmd)) // Attempts to acquire the image
-			{
-				gpu::cmd_allocator_reset(app.gpuCtx, command_allocators[app.frameIndex]);
-				continue;
-			}
+			gpu::swapchain_insert_pre_render_resource_barrier(app.gpuCtx, cmd, app.window.currentTexture);
 
 			if (!knl::window_is_minimised(app.window))
 			{
@@ -163,6 +193,8 @@ TST_OS_WINMAIN()
 				{
 					if (layer.onRenderFn)
 						layer.onRenderFn(app, layer.userData, cmd);
+					if (layer.onUIRenderFn)
+						layer.onUIRenderFn(app, layer.userData, cmd);
 				}
 			}
 
@@ -170,6 +202,15 @@ TST_OS_WINMAIN()
 			gpu::swapchain_set_frame_marker(app.gpuCtx, app.window.swapchain, gpu::EFrameMarker::ePresentStart);
 			window_submit_and_present(app.window, app.frameCtx, cmd); // also updates the input states
 			gpu::swapchain_set_frame_marker(app.gpuCtx, app.window.swapchain, gpu::EFrameMarker::ePresentEnd);
+
+			if (ig::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
+			{
+				ig::UpdatePlatformWindows();
+				ig::RenderPlatformWindowsDefault();
+
+				ImGui_ImplToaster_UpdateViewports();
+			}
+
 			app.frameIndex = (app.frameIndex + 1u) % tste::c_maxFramesInFlight;
 		}
 
@@ -184,6 +225,10 @@ TST_OS_WINMAIN()
 		gpu::poll_uploads(app.uploadCtx);
 
 		tste::application_layer_destroy(app, c_tste_layer_index);
+
+		ImGui_ImplToaster_Shutdown();
+		ImGui_ImplGlfw_Shutdown();
+		ImGui::DestroyContext();
 
 		knl::window_destroy(app.window);
 		knl::window_shutdown_api();

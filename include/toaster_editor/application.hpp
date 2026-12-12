@@ -17,17 +17,19 @@ namespace tste
 
 	struct AppLayer
 	{
-		using InitFn     = void(*)(Application &, void *);
-		using DestroyFn  = void(*)(Application &, void *);
-		using OnRenderFn = void(*)(Application &, void *, gpu::CommandListHandle);
-		using OnUpdateFn = void(*)(Application &, void *, float32);
-		using OnEventFn  = void(*)(Application &, void *, knl::Event &);
+		using InitFn       = void(*)(Application &, void *);
+		using DestroyFn    = void(*)(Application &, void *);
+		using OnRenderFn   = void(*)(Application &, void *, gpu::CommandListHandle);
+		using OnUIRenderFn = void(*)(Application &, void *, gpu::CommandListHandle);
+		using OnUpdateFn   = void(*)(Application &, void *, float32);
+		using OnEventFn    = void(*)(Application &, void *, knl::Event &);
 
-		InitFn     initFn{nullptr};
-		DestroyFn  destroyFn{nullptr};
-		OnRenderFn onRenderFn{nullptr};
-		OnUpdateFn onUpdateFn{nullptr};
-		OnEventFn  onEventFn{nullptr};
+		InitFn       initFn{nullptr};
+		DestroyFn    destroyFn{nullptr};
+		OnRenderFn   onRenderFn{nullptr};
+		OnUIRenderFn onUIRenderFn{nullptr};
+		OnUpdateFn   onUpdateFn{nullptr};
+		OnEventFn    onEventFn{nullptr};
 
 		void *userData{nullptr}; // This is an TSTELayer*
 	};

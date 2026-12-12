@@ -909,6 +909,98 @@ namespace tste
 		gpu::resource_descriptor_heap_write_textures(gpu_ctx, resource_heap, shader_read_heap_slots, environment_textures, false, gpu::c_allMipLevels);
 		gpu::resource_descriptor_heap_write_textures(gpu_ctx, resource_heap, storage_heap_slots, environment_textures, true, gpu::c_allMipLevels);
 
+		#pragma region readback buffers
+
+		struct SliceInfo
+		{
+			uint32 mipLevel;
+			uint32 face;
+			uint64 offset;
+			uint64 size;
+		};
+
+		constexpr uint64 bytes_per_pixel{sizeof(float32) * 4u};
+
+		uint64 total_skybox_bytes{0ull};
+		for (uint32 level{0u}; level < skybox_mip_count; ++level)
+		{
+			const uint64 mip_size{std::max(1ull, static_cast<uint64>(p_import_settings.skyboxResolution >> level))};
+			total_skybox_bytes += mip_size * mip_size * bytes_per_pixel * 6u;
+		}
+
+		Vector<SliceInfo>                    skybox_slices;
+		Vector<gpu::BufferTextureCopyRegion> skybox_copy_regions;
+
+		{
+			uint64 current_offset{0ull};
+			for (uint32 level{0u}; level < skybox_mip_count; ++level)
+			{
+				const uint64 mip_size{std::max(1ull, static_cast<uint64>(p_import_settings.skyboxResolution >> level))};
+				const uint64 face_bytes{mip_size * mip_size * bytes_per_pixel};
+				for (uint32 face{0u}; face < 6u; ++face)
+				{
+					skybox_slices.emplace_back(SliceInfo{.mipLevel = level, .face = face, .offset = current_offset, .size = face_bytes});
+
+					skybox_copy_regions.emplace_back(gpu::BufferTextureCopyRegion{
+														 .bufferOffset = current_offset,
+														 .textureOffset = {0, 0, 0},
+														 .textureExtent = {static_cast<uint32>(mip_size), static_cast<uint32>(mip_size), 1u},
+														 .textureSubresource = {.mipLevel = level, .baseLayer = face, .layerCount = 1u}
+													 });
+					current_offset += face_bytes;
+				}
+			}
+		}
+
+		uint64 total_diffuse_irradiance_bytes{0ull};
+		for (uint32 level{0u}; level < diffuse_irradiance_mip_count; ++level)
+		{
+			const uint64 mip_size{std::max(1ull, static_cast<uint64>(p_import_settings.diffuseIrradianceResolution >> level))};
+			total_diffuse_irradiance_bytes += mip_size * mip_size * bytes_per_pixel * 6u;
+		}
+
+		Vector<SliceInfo>                    diffuse_irradiance_slices;
+		Vector<gpu::BufferTextureCopyRegion> diffuse_irradiance_copy_regions;
+
+		{
+			uint64 current_offset{0ull};
+			for (uint32 level{0u}; level < diffuse_irradiance_mip_count; ++level)
+			{
+				const uint64 mip_size{std::max(1ull, static_cast<uint64>(p_import_settings.diffuseIrradianceResolution >> level))};
+				const uint64 face_bytes{mip_size * mip_size * bytes_per_pixel};
+				for (uint32 face{0u}; face < 6u; ++face)
+				{
+					diffuse_irradiance_slices.emplace_back(SliceInfo{.mipLevel = level, .face = face, .offset = current_offset, .size = face_bytes});
+
+					diffuse_irradiance_copy_regions.emplace_back(gpu::BufferTextureCopyRegion{
+																	 .bufferOffset = current_offset,
+																	 .textureOffset = {0, 0, 0},
+																	 .textureExtent = {static_cast<uint32>(mip_size), static_cast<uint32>(mip_size), 1u},
+																	 .textureSubresource = {.mipLevel = level, .baseLayer = face, .layerCount = 1u}
+																 });
+					current_offset += face_bytes;
+				}
+			}
+		}
+
+		TST_EARRAY(gpu::BufferDesc, EEnvironmentMapType) readback_buffer_descs;
+		readback_buffer_descs[EEnvironmentMapType::eSkybox] = {
+			.size = total_skybox_bytes,
+			.usage = gpu::EBufferUsageFlagBits::eTransferDst,
+			.memoryType = gpu::EMemoryType::eHostVisibleCoherent
+		};
+		readback_buffer_descs[EEnvironmentMapType::eDiffuseIrradiance] = {
+			.size = total_diffuse_irradiance_bytes,
+			.usage = gpu::EBufferUsageFlagBits::eTransferDst,
+			.memoryType = gpu::EMemoryType::eHostVisibleCoherent
+		};
+		TST_EARRAY(gpu::BufferHandle, EEnvironmentMapType) readback_buffers;
+		TST_EARRAY(void*, EEnvironmentMapType)             readback_buffer_mapped;
+		gpu::buffer_create_n(gpu_ctx, readback_buffer_descs, readback_buffers);
+		gpu::buffer_get_mapped_data_n(gpu_ctx, readback_buffers, readback_buffer_mapped);
+
+		#pragma endregion
+
 		// Wait for the equirectangular map to be fully uploaded to the GPU
 		gpu::state_tracker_wait_for(upload_ctx, equirectangular_state_tracker);
 		gpu::CommandAllocatorHandle cmd_allocator{gpu::cmd_allocator_get_or_create(gpu_ctx, gpu::EQueueType::eGraphics)};
@@ -978,6 +1070,36 @@ namespace tste
 		gpu::cmd_generate_mipmaps(gpu_ctx, cmd, environment_textures[EEnvironmentMapType::eSkybox]);
 		gpu::cmd_generate_mipmaps(gpu_ctx, cmd, environment_textures[EEnvironmentMapType::eDiffuseIrradiance]);
 
+		gpu::cmd_pipeline_barrier(gpu_ctx, cmd, {}, {
+									  gpu::TextureMemoryBarrier{
+										  .texture = environment_textures[EEnvironmentMapType::eSkybox],
+										  .srcAccessMask = gpu::EAccessFlagBits::eTransferWrite | gpu::EAccessFlagBits::eTransferRead,
+										  .dstAccessMask = gpu::EAccessFlagBits::eTransferRead,
+										  .srcStageMask = gpu::EPipelineStageFlagBits::eBlit,
+										  .dstStageMask = gpu::EPipelineStageFlagBits::eCopy,
+										  .baseArrayLayer = 0u,
+										  .baseMip = 0u,
+										  .layerCount = 6u,
+										  .mipCount = skybox_mip_count,
+									  },
+									  gpu::TextureMemoryBarrier{
+										  .texture = environment_textures[EEnvironmentMapType::eDiffuseIrradiance],
+										  .srcAccessMask = gpu::EAccessFlagBits::eTransferWrite | gpu::EAccessFlagBits::eTransferRead,
+										  .dstAccessMask = gpu::EAccessFlagBits::eTransferRead,
+										  .srcStageMask = gpu::EPipelineStageFlagBits::eBlit,
+										  .dstStageMask = gpu::EPipelineStageFlagBits::eCopy,
+										  .baseArrayLayer = 0u,
+										  .baseMip = 0u,
+										  .layerCount = 6u,
+										  .mipCount = diffuse_irradiance_mip_count,
+									  }
+								  });
+
+		gpu::cmd_copy_texture_to_buffer(gpu_ctx, cmd, environment_textures[EEnvironmentMapType::eSkybox], readback_buffers[EEnvironmentMapType::eSkybox],
+										skybox_copy_regions);
+		gpu::cmd_copy_texture_to_buffer(gpu_ctx, cmd, environment_textures[EEnvironmentMapType::eDiffuseIrradiance],
+										readback_buffers[EEnvironmentMapType::eDiffuseIrradiance], diffuse_irradiance_copy_regions);
+
 		gpu::cmd_list_close(gpu_ctx, cmd);
 		gpu::queue_submit(gpu_ctx, gpu::EQueueType::eGraphics, cmd, {}, gpu::SemaphoreSubmitInfo{.semaphore = semaphore, .value = 1ull});
 		gpu::semaphore_wait_n(gpu_ctx, semaphore, 1u);
@@ -993,51 +1115,8 @@ namespace tste
 		gpu::resource_descriptor_heap_free_texture_slots(gpu_ctx, resource_heap, storage_heap_slots);
 		gpu::resource_descriptor_heap_free_texture_slots(gpu_ctx, resource_heap, shader_read_heap_slots);
 
-		struct SliceInfo
-		{
-			uint32 mipLevel;
-			uint32 face;
-			uint64 offset;
-			uint64 size;
-		};
-
 		// Skybox
 		{
-			const uint64 bytes_per_pixel{sizeof(float32) * 4u};
-
-			uint64 total_skybox_bytes{0ull};
-			for (uint32 level{0u}; level < skybox_mip_count; ++level)
-			{
-				const uint64 mip_size{std::max(1ull, static_cast<uint64>(p_import_settings.skyboxResolution >> level))};
-				total_skybox_bytes += mip_size * mip_size * bytes_per_pixel * 6u;
-			}
-
-			Vector<uint8> skybox_bytes(total_skybox_bytes);
-
-			Vector<SliceInfo>                      skybox_slices;
-			Vector<gpu::TextureToMemoryCopyRegion> skybox_copy_regions;
-
-			uint64 current_offset{0ull};
-			for (uint32 level{0u}; level < skybox_mip_count; ++level)
-			{
-				const uint64 mip_size{std::max(1ull, static_cast<uint64>(p_import_settings.skyboxResolution >> level))};
-				const uint64 face_bytes{mip_size * mip_size * bytes_per_pixel};
-				for (uint32 face{0u}; face < 6u; ++face)
-				{
-					skybox_slices.emplace_back(SliceInfo{.mipLevel = level, .face = face, .offset = current_offset, .size = face_bytes});
-
-					skybox_copy_regions.emplace_back(gpu::TextureToMemoryCopyRegion{
-														 .hostPointer = skybox_bytes.data() + current_offset,
-														 .textureSubresource = {.mipLevel = level, .baseLayer = face, .layerCount = 1u},
-														 .textureOffset = {0, 0, 0},
-														 .textureExtent = {static_cast<uint32>(mip_size), static_cast<uint32>(mip_size), 1u}
-													 });
-					current_offset += face_bytes;
-				}
-			}
-
-			gpu::texture_copy_to_memory(gpu_ctx, environment_textures[EEnvironmentMapType::eSkybox], skybox_copy_regions);
-
 			ktxTextureCreateInfo skybox_ktx_create_info{
 				.vkFormat = gpu::vk_format_from_format(gpu::EFormat::eR32G32B32A32Sfloat),
 				.baseWidth = p_import_settings.skyboxResolution,
@@ -1060,7 +1139,8 @@ namespace tste
 			}
 
 			for (const auto &slice: skybox_slices)
-				ktxTexture_SetImageFromMemory(ktxTexture(skybox_ktx), slice.mipLevel, 0, slice.face, skybox_bytes.data() + slice.offset, slice.size);
+				ktxTexture_SetImageFromMemory(ktxTexture(skybox_ktx), slice.mipLevel, 0, slice.face,
+										  static_cast<uint8 *>(readback_buffer_mapped[EEnvironmentMapType::eSkybox]) + slice.offset, slice.size);
 
 			error_code = ktxTexture2_WriteToMemory(skybox_ktx, &p_payload->skyboxData, &p_payload->skyboxDataSize);
 			if (error_code != KTX_SUCCESS)
@@ -1074,41 +1154,6 @@ namespace tste
 		}
 		// Diffuse irradiance
 		{
-			const uint64 bytes_per_pixel{sizeof(float32) * 4u};
-
-			uint64 total_diffuse_irradiance_bytes{0ull};
-			for (uint32 level{0u}; level < diffuse_irradiance_mip_count; ++level)
-			{
-				const uint64 mip_size{std::max(1ull, static_cast<uint64>(p_import_settings.diffuseIrradianceResolution >> level))};
-				total_diffuse_irradiance_bytes += mip_size * mip_size * bytes_per_pixel * 6u;
-			}
-
-			Vector<uint8> diffuse_irradiance_bytes(total_diffuse_irradiance_bytes);
-
-			Vector<SliceInfo>                      diffuse_irradiance_slices;
-			Vector<gpu::TextureToMemoryCopyRegion> diffuse_irradiance_copy_regions;
-
-			uint64 current_offset{0ull};
-			for (uint32 level{0u}; level < diffuse_irradiance_mip_count; ++level)
-			{
-				const uint64 mip_size{std::max(1ull, static_cast<uint64>(p_import_settings.diffuseIrradianceResolution >> level))};
-				const uint64 face_bytes{mip_size * mip_size * bytes_per_pixel};
-				for (uint32 face{0u}; face < 6u; ++face)
-				{
-					diffuse_irradiance_slices.emplace_back(SliceInfo{.mipLevel = level, .face = face, .offset = current_offset, .size = face_bytes});
-
-					diffuse_irradiance_copy_regions.emplace_back(gpu::TextureToMemoryCopyRegion{
-																	 .hostPointer = diffuse_irradiance_bytes.data() + current_offset,
-																	 .textureSubresource = {.mipLevel = level, .baseLayer = face, .layerCount = 1u},
-																	 .textureOffset = {0, 0, 0},
-																	 .textureExtent = {static_cast<uint32>(mip_size), static_cast<uint32>(mip_size), 1u}
-																 });
-					current_offset += face_bytes;
-				}
-			}
-
-			gpu::texture_copy_to_memory(gpu_ctx, environment_textures[EEnvironmentMapType::eDiffuseIrradiance], diffuse_irradiance_copy_regions);
-
 			ktxTextureCreateInfo diffuse_irradiance_ktx_create_info{
 				.vkFormat = gpu::vk_format_from_format(gpu::EFormat::eR32G32B32A32Sfloat),
 				.baseWidth = p_import_settings.diffuseIrradianceResolution,
@@ -1131,7 +1176,8 @@ namespace tste
 			}
 
 			for (const auto &slice: diffuse_irradiance_slices)
-				ktxTexture_SetImageFromMemory(ktxTexture(diffuse_irradiance_ktx), slice.mipLevel, 0, slice.face, diffuse_irradiance_bytes.data() + slice.offset, slice.size);
+				ktxTexture_SetImageFromMemory(ktxTexture(diffuse_irradiance_ktx), slice.mipLevel, 0, slice.face,
+										  static_cast<uint8 *>(readback_buffer_mapped[EEnvironmentMapType::eDiffuseIrradiance]) + slice.offset, slice.size);
 
 			error_code = ktxTexture2_WriteToMemory(diffuse_irradiance_ktx, &p_payload->diffuseIrradianceData, &p_payload->diffuseIrradianceDataSize);
 			if (error_code != KTX_SUCCESS)
@@ -1144,6 +1190,7 @@ namespace tste
 			ktxTexture_Destroy(ktxTexture(diffuse_irradiance_ktx));
 		}
 
+		gpu::buffer_destroy_n(gpu_ctx, readback_buffers);
 		gpu::texture_destroy_n(gpu_ctx, environment_textures);
 
 		return true;
