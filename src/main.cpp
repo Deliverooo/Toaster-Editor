@@ -198,6 +198,7 @@ TST_OS_WINMAIN()
 				}
 			}
 
+
 			gpu::swapchain_set_frame_marker(app.gpuCtx, app.window.swapchain, gpu::EFrameMarker::eRendersubmitEnd);
 			gpu::swapchain_set_frame_marker(app.gpuCtx, app.window.swapchain, gpu::EFrameMarker::ePresentStart);
 			window_submit_and_present(app.window, app.frameCtx, cmd); // also updates the input states

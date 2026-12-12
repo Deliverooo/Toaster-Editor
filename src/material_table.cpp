@@ -7,10 +7,12 @@
 
 namespace tste
 {
-	auto material_table_mngr_create(MaterialTableManager &p_out_mngr, gpu::GPUContext *p_gpu_ctx, gpu::AllocationContext *p_alloc_ctx) -> void
+	auto material_table_mngr_create(MaterialTableManager &p_out_mngr, gpu::GPUContext *p_gpu_ctx, gpu::AllocationContext *p_alloc_ctx,
+									rnd::MaterialManager *p_material_mngr) -> void
 	{
-		p_out_mngr.gpuCtx   = p_gpu_ctx;
-		p_out_mngr.allocCtx = p_alloc_ctx;
+		p_out_mngr.gpuCtx       = p_gpu_ctx;
+		p_out_mngr.allocCtx     = p_alloc_ctx;
+		p_out_mngr.materialMngr = p_material_mngr;
 
 		constexpr gpu::BufferDesc c_material_table_buffer_desc{
 			.size = c_materialTableBufferSize,
@@ -46,18 +48,11 @@ namespace tste
 	auto material_table_destroy(MaterialTableManager &p_mngr, MaterialTable &p_material_table) -> void
 	{
 		gpu::virtual_block_free(p_mngr.allocCtx, p_material_table.allocation);
-		p_material_table.materials.clear();
 	}
 
-	auto material_table_set_materials(MaterialTable &                            p_material_table, const EditorAssetManager &p_asset_mngr,
-									  InitialiserList<const MaterialAssetHandle> p_materials) -> void
+	auto material_table_set_materials(MaterialTableManager &p_mngr, MaterialTable &p_material_table, InitialiserList<const rnd::MaterialHandle> p_materials) -> void
 	{
-		p_material_table.materials.assign_range(p_materials);
-
 		for (uint32 i{0u}; i < p_materials.size(); ++i)
-		{
-			const MaterialAsset &asset{p_asset_mngr.materialAssets[p_materials[i]]};
-			p_material_table.mapped[i] = asset.material.getId();
-		}
+			p_material_table.mapped[i] = p_materials[i].getId();
 	}
 }

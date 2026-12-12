@@ -25,4 +25,13 @@ namespace tste
 	auto scene_destroy(Scene &p_scene) -> void;
 
 	auto scene_set_environment(Scene &p_scene, EnvironmentAssetHandle p_environment) -> void;
+
+	auto entity_create(Scene &p_scene) -> entt::entity;
+	auto entity_destroy(Scene &p_scene, entt::entity p_entity) -> void;
+
+	template<typename TComponent, typename... TArgs>
+	auto entity_add_component(Scene &p_scene, entt::entity p_entity, TArgs &&... p_args) -> TComponent &
+	{
+		return p_scene.registry.emplace<TComponent>(p_entity, std::forward<TArgs>(p_args)...);
+	}
 }

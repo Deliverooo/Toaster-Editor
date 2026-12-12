@@ -122,7 +122,7 @@ namespace tste
 		stbi_image_free(pixel_data);
 
 		// TODO: Allow import settings to dictate compression properties
-		error_code = ktxTexture2_CompressBasis(ktx_texture, 128u);
+		// error_code = ktxTexture2_CompressBasis(ktx_texture, 67u);
 		if (error_code != KTX_SUCCESS)
 		{
 			ktxTexture_Destroy(ktxTexture(ktx_texture));
@@ -713,6 +713,7 @@ namespace tste
 			{
 				mtx_lock(&p_mngr.toastMtx);
 				p_mngr.activeToastings.erase(p_id);
+				cnd_broadcast(&p_mngr.toastCnd);
 				mtx_unlock(&p_mngr.toastMtx);
 			}
 		};
@@ -753,6 +754,7 @@ namespace tste
 				scene_material_ids[sub_asset.index] = sub_asset.id;
 		}
 
+		TST_LOG_TRACE("Decoding GLTF sub-assets");
 		// Decode and serialise each sub asset to .tcache in parallel
 		std::for_each(std::execution::par_unseq, prefab_import_settings.subAssets.begin(), prefab_import_settings.subAssets.end(),
 					  [&](const SubAssetEntry &p_sub_asset) -> void
@@ -793,6 +795,8 @@ namespace tste
 							  default: break;
 						  }
 					  });
+
+		TST_LOG_TRACE("Flattening GLTF node hierarchy");
 
 		// Extract the prefab nodes from the prefab's .gltf file and serialise them to .tcache
 		Vector<PrefabNode> prefab_nodes;
@@ -1332,7 +1336,7 @@ namespace tste
 	auto _dispatch_prefab_load_job(EditorAssetManager &p_mngr, AssetID p_id, const std::filesystem::path &p_cache_path) -> void
 	{
 		std::thread{
-			[&p_mngr, prefab_path = asset_registry_resolve(p_mngr.registry, p_id), p_id, p_cache_path]()
+			[&p_mngr, p_id, prefab_path = asset_registry_resolve(p_mngr.registry, p_id), p_cache_path]() -> void
 			{
 				auto payload{new DecodedPrefabPayload{}};
 				bool success{false};
@@ -1431,7 +1435,7 @@ namespace tste
 		const auto on_failed{
 			[&]() -> void
 			{
-				TST_LOG_WARN("Failed to load texture");
+				TST_LOG_ERROR("Failed to load texture");
 				asset->state = EAssetState::eFailed;
 				gpu::texture_destroy(p_mngr.desc.gpuCtx, asset->texture); // Destroy the empty texture because it has failed
 				asset->texture = nullptr;
@@ -1516,6 +1520,7 @@ namespace tste
 		if (!p_job.success || !payload)
 		{
 			asset->state = EAssetState::eFailed;
+			TST_LOG_ERROR("Failed to load material");
 			return;
 		}
 
@@ -1551,6 +1556,7 @@ namespace tste
 										  });
 			}
 		}
+		// rnd::material_set_albedo_colour(material_mngr, asset->material, {1.0f, 0.0f, 1.0f, 1.0f});
 		rnd::material_mark_dirty(material_mngr, asset->material);
 		asset->state = EAssetState::eReady;
 	}
@@ -1571,6 +1577,8 @@ namespace tste
 			asset->state = EAssetState::eFailed;
 			gpu::state_tracker_free(p_mngr.desc.uploadCtx, asset->stateTracker);
 			asset->stateTracker = nullptr;
+
+			TST_LOG_ERROR("Failed to load static mesh");
 			return;
 		}
 
@@ -1578,11 +1586,17 @@ namespace tste
 
 		asset->materialDeps.resize(payload->materialIds.size());
 
+		material_table_create(*p_mngr.desc.materialTblMngr, payload->materialIds.size(), asset->defaultMaterialTable);
+
+		Vector<rnd::MaterialHandle> rnd_materials(payload->materialIds.size());
 		for (uint32 i{0u}; i < payload->materialIds.size(); ++i)
 		{
 			const MaterialAssetHandle material_asset_handle{material_asset_load(p_mngr, payload->materialIds[i])};
 			asset->materialDeps[i] = material_asset_handle;
+			rnd_materials[i]       = material_asset_get(p_mngr, material_asset_handle)->material;
 		}
+
+		material_table_set_materials(*p_mngr.desc.materialTblMngr, asset->defaultMaterialTable, rnd_materials);
 
 		math::Vector bounding_sphere{XMLoadFloat4(&payload->boundingSphere)};
 		rnd::static_mesh_upload_data(mesh_mngr, asset->staticMesh, asset->stateTracker, payload->vertices, payload->meshlets, payload->meshletVertices,
@@ -1605,7 +1619,7 @@ namespace tste
 		const auto on_failed{
 			[&]() -> void
 			{
-				TST_LOG_WARN("Failed to load environment");
+				TST_LOG_ERROR("Failed to load environment");
 				asset->state = EAssetState::eFailed;
 
 				gpu::texture_destroy_n(p_mngr.desc.gpuCtx, asset->textures); // Destroy the empty textures because they have failed
@@ -1860,6 +1874,8 @@ namespace tste
 				if (material.valid())
 					material_asset_release(*mngr, material);
 			}
+
+			material_table_destroy(*mngr->desc.materialTblMngr, p_data->defaultMaterialTable);
 		});
 
 		mtx_init(&p_out_mngr.jobQueueMtx, mtx_plain);
@@ -1945,6 +1961,11 @@ namespace tste
 				case EAssetType::eStaticMesh:
 				{
 					_process_completed_static_mesh_job(p_mngr, job);
+					break;
+				}
+				case EAssetType::ePrefab:
+				{
+					TST_LOG_INFO("Completed prefab job");
 					break;
 				}
 				case EAssetType::eEnvironment:
@@ -2280,6 +2301,16 @@ namespace tste
 		material->textureDeps[p_type] = p_texture;
 		rnd::material_set_texture(p_mngr.desc.materialMngr, material->material, p_type,
 								  rnd::MaterialTexture{texture->texture, texture->stateTracker, texture->shaderReadHeapSlot});
+	}
+
+	auto material_asset_get(EditorAssetManager &p_mngr, MaterialAssetHandle p_handle) -> MaterialAsset *
+	{
+		return p_mngr.materialAssets.try_get(p_handle);
+	}
+
+	auto material_asset_get(const EditorAssetManager &p_mngr, MaterialAssetHandle p_handle) -> const MaterialAsset *
+	{
+		return p_mngr.materialAssets.try_get(p_handle);
 	}
 
 	auto material_asset_create_new(EditorAssetManager &p_mngr, const std::filesystem::path &p_relative_dir, StringView p_name) -> AssetID

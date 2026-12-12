@@ -16,11 +16,6 @@ namespace toaster::rnd
 
 namespace tste
 {
-	struct MaterialTableComponent
-	{
-		MaterialTable materialTable;
-	};
-
 	struct StaticMeshComponent
 	{
 		StaticMeshAssetHandle staticMesh{nullptr};

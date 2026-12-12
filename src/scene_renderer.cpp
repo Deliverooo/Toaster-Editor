@@ -247,19 +247,19 @@ namespace tste
 		p_out_active_object_count = 0u;
 
 		auto       mapped_object_data{static_cast<ObjectData *>(gpu::buffer_get_mapped_data(gpu_ctx, obj_data_buffer))};
-		const auto view{p_scene_renderer.scene->registry.view<StaticMeshComponent, MaterialTableComponent, GPUTransformComponent>()};
-		view.each([p_execution_info, &p_out_active_object_count, mapped_object_data](const StaticMeshComponent &  p_smc, const MaterialTableComponent &p_mtc,
-																					 const GPUTransformComponent &p_gpu_tc) -> void
+		const auto view{p_scene_renderer.scene->registry.view<StaticMeshComponent, GPUTransformComponent>()};
+		view.each([p_execution_info, &p_out_active_object_count, mapped_object_data](const StaticMeshComponent &p_smc, const GPUTransformComponent &p_gpu_tc) -> void
 		{
 			const StaticMeshAsset *static_mesh{static_mesh_asset_get(*p_execution_info.assetMngr, p_smc.staticMesh)};
 
 			if (p_smc.visible && static_mesh && static_mesh->state == EAssetState::eReady)
 			{
 				auto &obj_data{mapped_object_data[p_out_active_object_count]};
-				obj_data.meshId              = static_mesh->staticMesh.getId();
-				obj_data.transformId         = p_gpu_tc.transformId;
-				obj_data.materialTableOffset = p_mtc.materialTable.allocationOffset;
-				obj_data.materialCount       = p_mtc.materialTable.materials.size();
+				obj_data.meshId      = static_mesh->staticMesh.getId();
+				obj_data.transformId = p_gpu_tc.transformId;
+
+				obj_data.materialTableOffset = static_mesh->defaultMaterialTable.allocationOffset / sizeof(uint32);
+				obj_data.materialCount       = static_mesh->materialDeps.size();
 				++p_out_active_object_count;
 			}
 		});

@@ -79,13 +79,15 @@ namespace tste
 
 	auto EditorCamera::_calcProjection() -> void
 	{
-		float32      cot_half_fov{1.0f / std::tanf(XMConvertToRadians(m_fov) / 2.0f)};
-		math::Matrix proj{
-			XMMatrixSet(cot_half_fov / m_aspect, 0.0f, 0.0f, 0.0f, 0.0f, cot_half_fov, 0.0f, 0.0f, 0.0f, 0.0f, m_zFar / (m_zFar - m_zNear),
-						(-m_zNear * m_zFar) / (m_zFar - m_zNear), 0.0f, 0.0f, 1.0f, 0.0f)
-		};
 
-		XMStoreFloat4x4(&m_projectionMatrix, XMMatrixTranspose(proj));
+		// float32      cot_half_fov{1.0f / std::tanf(XMConvertToRadians(m_fov) / 2.0f)};
+		// math::Matrix proj{
+			// XMMatrixSet(cot_half_fov / m_aspect, 0.0f, 0.0f, 0.0f, 0.0f, cot_half_fov, 0.0f, 0.0f, 0.0f, 0.0f, m_zFar / (m_zFar - m_zNear),
+						// (-m_zNear * m_zFar) / (m_zFar - m_zNear), 0.0f, 0.0f, 1.0f, 0.0f)
+		// };
+
+		// XMStoreFloat4x4(&m_projectionMatrix, XMMatrixTranspose(proj));
+		XMStoreFloat4x4(&m_projectionMatrix, XMMatrixPerspectiveFovLH(XMConvertToRadians(m_fov), m_aspect, m_zNear, m_zFar));
 	}
 
 	auto XM_CALLCONV EditorCamera::_updateView() -> void

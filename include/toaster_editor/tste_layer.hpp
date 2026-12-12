@@ -32,11 +32,14 @@ namespace tste
 
 		MaterialAssetHandle defaultMaterial;
 
+		TextureAssetHandle    testTexture;
+		PrefabAssetHandle     testPrefab;
+		StaticMeshAssetHandle testPrefabSubAssetMesh;
+
 		entt::entity testEntity;
 
-		TextureAssetHandle testTexture;
-
 		math::UInt2 viewportSize;
+		bool        needResize{false};
 	};
 
 	auto tste_init(Application &p_app, TSTELayer &p_layer) -> void;

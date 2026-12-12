@@ -35,6 +35,7 @@ namespace tste
 	{
 		Samplers *                        samplers{nullptr};
 		ShaderLibrary *                   shaderLib{nullptr};
+		MaterialTableManager *            materialTblMngr{nullptr};
 		rnd::MaterialManager *            materialMngr{nullptr};
 		rnd::MeshManager *                meshMngr{nullptr};
 		gpu::GPUContext *                 gpuCtx{nullptr};
@@ -113,6 +114,9 @@ namespace tste
 
 	auto material_asset_load(EditorAssetManager &p_mngr, AssetID p_id) -> MaterialAssetHandle;
 	auto material_asset_set_texture(EditorAssetManager &p_mngr, MaterialAssetHandle p_material, TextureAssetHandle p_texture, rnd::EMaterialTextureType p_type) -> void;
+
+	auto material_asset_get(EditorAssetManager &p_mngr, MaterialAssetHandle p_handle) -> MaterialAsset *;
+	auto material_asset_get(const EditorAssetManager &p_mngr, MaterialAssetHandle p_handle) -> const MaterialAsset *;
 
 	auto material_asset_create_new(EditorAssetManager &p_mngr, const std::filesystem::path &p_relative_dir, StringView p_name) -> AssetID;
 	auto material_asset_save(EditorAssetManager &p_mngr, MaterialAssetHandle p_material) -> bool;

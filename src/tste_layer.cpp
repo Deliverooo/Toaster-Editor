@@ -51,11 +51,12 @@ namespace tste
 
 		shader_library_create(p_layer.shaderLib, p_app.gpuCtx);
 
-		material_table_mngr_create(p_layer.materialTableMngr, p_app.gpuCtx, p_app.allocCtx);
+		material_table_mngr_create(p_layer.materialTableMngr, p_app.gpuCtx, p_app.allocCtx, p_app.materialMngr);
 
 		asset_mngr_create(p_layer.assetMngr, EditorAssetManagerDesc{
 							  .samplers = &p_layer.samplers,
 							  .shaderLib = &p_layer.shaderLib,
+							  .materialTblMngr = &p_layer.materialTableMngr,
 							  .materialMngr = p_app.materialMngr,
 							  .meshMngr = p_app.meshMngr,
 							  .gpuCtx = p_app.gpuCtx,
@@ -93,10 +94,36 @@ namespace tste
 
 		AssetID texture_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "textures/olive_delights.jpg")};
 		p_layer.testTexture = texture_asset_load(p_layer.assetMngr, texture_asset_id);
+
+		AssetID prefab_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "meshes/main_sponza/NewSponza_Main_glTF_003.gltf")};
+		p_layer.testPrefab = prefab_asset_load(p_layer.assetMngr, prefab_asset_id);
+
+		p_layer.testEntity = entity_create(p_layer.scene);
+
+		auto &smc{entity_add_component<StaticMeshComponent>(p_layer.scene, p_layer.testEntity)};
+		auto &tc{entity_add_component<TransformComponent>(p_layer.scene, p_layer.testEntity)};
+		auto &gpu_tc{entity_add_component<GPUTransformComponent>(p_layer.scene, p_layer.testEntity, rnd::transform_create(p_app.transformMngr))};
+
+		auto sub_assets{prefab_asset_get_sub_assets(p_layer.assetMngr, prefab_asset_id)};
+
+		for (auto &sub_asset: *sub_assets)
+		{
+			if (sub_asset.type == EAssetType::eStaticMesh)
+			{
+				p_layer.testPrefabSubAssetMesh = static_mesh_asset_load(p_layer.assetMngr, sub_asset.id);
+				break;
+			}
+		}
+
+		TST_PERMA_ASSERT(p_layer.testPrefabSubAssetMesh);
+		smc.staticMesh = p_layer.testPrefabSubAssetMesh;
 	}
 
 	auto tste_destroy(Application &p_app, TSTELayer &p_layer) -> void
 	{
+		entity_destroy(p_layer.scene, p_layer.testEntity);
+		static_mesh_asset_release(p_layer.assetMngr, p_layer.testPrefabSubAssetMesh);
+		prefab_asset_release(p_layer.assetMngr, p_layer.testPrefab);
 		texture_asset_release(p_layer.assetMngr, p_layer.testTexture);
 
 		material_asset_release(p_layer.assetMngr, p_layer.defaultMaterial);
@@ -141,6 +168,29 @@ namespace tste
 	auto tste_on_render(Application &p_app, TSTELayer &p_layer, gpu::CommandListHandle p_cmd) -> void
 	{
 		asset_mngr_update(p_layer.assetMngr);
+
+		if (p_layer.needResize)
+		{
+			p_layer.needResize = false;
+			TST_DEBUG_LOG_TRACE("Resizing main viewport");
+
+			scene_renderer_on_resize(p_layer.sceneRenderer, p_layer.viewportSize);
+			gpu::defer_texture_deletion_n(p_app.frameCtx, p_layer.colourRenderTarget);
+			const gpu::TextureDesc colour_render_target_desc{
+				.extent = {p_layer.viewportSize.x, p_layer.viewportSize.y, 1u},
+				.mipCount = 1u,
+				.layerCount = 1u,
+				.type = gpu::ETextureType::e2D,
+				.sampleCount = gpu::ESampleCount::e1,
+				.format = gpu::EFormat::eR8G8B8A8Srgb,
+				.usage = gpu::ETextureUsageFlagBits::eColourAttachment | gpu::ETextureUsageFlagBits::eSampled
+			};
+			p_layer.colourRenderTarget = gpu::texture_create(p_app.gpuCtx, colour_render_target_desc);
+
+			gpu::defer_texture_heap_slot_freeing_n(p_app.frameCtx, p_app.resourceHeap, p_layer.colourRenderTargetHeapSlot);
+			p_layer.colourRenderTargetHeapSlot = gpu::resource_descriptor_heap_alloc_texture_slot(p_app.gpuCtx, p_app.resourceHeap);
+			gpu::resource_descriptor_heap_write_texture(p_app.gpuCtx, p_app.resourceHeap, p_layer.colourRenderTargetHeapSlot, p_layer.colourRenderTarget, false);
+		}
 
 		const uint32 frame_index{p_app.frameIndex};
 
@@ -305,12 +355,10 @@ namespace tste
 
 		if (ig::BeginMenuBar())
 		{
-			if (ig::BeginMenu("Docking"))
+			if (ig::BeginMenu("File"))
 			{
-				if (ig::MenuItem("Orbo"))
-				{
-					TST_LOG_INFO("Orbo!");
-				}
+				if (ig::MenuItem("Exit"))
+					p_app.isRunning = false;
 
 				ig::EndMenu();
 			}
@@ -321,56 +369,27 @@ namespace tste
 
 		ig::End(); // Settings
 
-		// ig::Begin("Viewport");
-		//
-		// const ImVec2      im_viewport_size{ig::GetWindowSize()};
-		// const math::UInt2 viewport_size{static_cast<uint32>(im_viewport_size.x), static_cast<uint32>(im_viewport_size.y)};
-		//
-		// const bool valid_viewport_size{viewport_size.x > 0u && viewport_size.y > 0u};
-		// const bool viewport_size_changed{p_layer.viewportSize.x != viewport_size.x || p_layer.viewportSize.y != viewport_size.y};
-		// if (valid_viewport_size && viewport_size_changed)
-		// {
-		// 	TST_DEBUG_LOG_TRACE("Resizing main viewport");
-		//
-		// 	scene_renderer_on_resize(p_layer.sceneRenderer, viewport_size);
-		// 	p_layer.editorCamera.onResize(im_viewport_size.y / im_viewport_size.x);
-		//
-		// 	gpu::defer_texture_deletion_n(p_app.frameCtx, p_layer.colourRenderTarget);
-		// 	const gpu::TextureDesc colour_render_target_desc{
-		// 		.extent = {viewport_size.x, viewport_size.y, 1u},
-		// 		.mipCount = 1u,
-		// 		.layerCount = 1u,
-		// 		.type = gpu::ETextureType::e2D,
-		// 		.sampleCount = gpu::ESampleCount::e1,
-		// 		.format = gpu::EFormat::eR8G8B8A8Srgb,
-		// 		.usage = gpu::ETextureUsageFlagBits::eColourAttachment | gpu::ETextureUsageFlagBits::eSampled
-		// 	};
-		// 	p_layer.colourRenderTarget = gpu::texture_create(p_app.gpuCtx, colour_render_target_desc);
-		//
-		// 	gpu::defer_texture_heap_slot_freeing_n(p_app.frameCtx, p_app.resourceHeap, p_layer.colourRenderTargetHeapSlot);
-		// 	p_layer.colourRenderTargetHeapSlot = gpu::resource_descriptor_heap_alloc_texture_slot(p_app.gpuCtx, p_app.resourceHeap);
-		// 	gpu::resource_descriptor_heap_write_texture(p_app.gpuCtx, p_app.resourceHeap, p_layer.colourRenderTargetHeapSlot, p_layer.colourRenderTarget, false);
-		// }
-		//
-		// p_layer.viewportSize = viewport_size;
-		//
-		// // Render the texture to the ImGui viewport
-		// if (valid_viewport_size)
-		// {
-		// 	ig::Image(p_layer.colourRenderTargetHeapSlot, im_viewport_size);
-		// }
-		//
-		// ig::End(); // Viewport
-		//
-		// ig::Begin("Test");
-		//
-		// const TextureAsset *texture_asset{texture_asset_get(p_layer.assetMngr, p_layer.testTexture)};
-		// if (texture_asset)
-		// {
-		// 	ig::Image(texture_asset->shaderReadHeapSlot, {500, 500});
-		// }
-		//
-		// ig::End();
+		constexpr ImGuiWindowFlags viewport_flags{ImGuiWindowFlags_NoScrollbar};
+		ig::Begin("Viewport", nullptr, viewport_flags);
+
+		const ImVec2      im_viewport_size{ig::GetWindowSize()};
+		const math::UInt2 viewport_size{static_cast<uint32>(im_viewport_size.x), static_cast<uint32>(im_viewport_size.y)};
+
+		const bool valid_viewport_size{viewport_size.x > 0u && viewport_size.y > 0u};
+		const bool viewport_size_changed{p_layer.viewportSize.x != viewport_size.x || p_layer.viewportSize.y != viewport_size.y};
+
+		if (valid_viewport_size && viewport_size_changed)
+		{
+			p_layer.needResize = true;
+			p_layer.editorCamera.onResize(im_viewport_size.x / im_viewport_size.y);
+		}
+
+		p_layer.viewportSize = viewport_size;
+
+		if (valid_viewport_size)
+			ig::Image(p_layer.colourRenderTargetHeapSlot, im_viewport_size);
+
+		ig::End(); // Viewport
 
 		ig::End(); // Dockspace
 

@@ -5,6 +5,7 @@
 #include <toast_render/mesh.hpp>
 #include <toast_lib/string.hpp>
 
+#include "toaster_editor/material_table.hpp"
 #include "toaster_editor/tste_common.hpp"
 
 using namespace toaster;
@@ -128,6 +129,7 @@ namespace tste
 		rnd::StaticMeshHandle       staticMesh{nullptr};
 		gpu::StateTrackerHandle     stateTracker{nullptr};
 		Vector<MaterialAssetHandle> materialDeps{};
+		MaterialTable               defaultMaterialTable; // This is the base material table used if no overrides are present in StaticMeshComponent
 	};
 
 	enum class EPrefabNodeFlagBits : uint8 { eNone = 0u, eHasMesh = TST_BIT(0u), eHasPointLight = TST_BIT(1u) };

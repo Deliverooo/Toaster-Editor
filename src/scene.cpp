@@ -27,4 +27,14 @@ namespace tste
 		environment_asset_acquire(*p_scene.assetMngr, p_environment);
 		p_scene.currentEnvironment = p_environment;
 	}
+
+	auto entity_create(Scene &p_scene) -> entt::entity
+	{
+		return p_scene.registry.create();
+	}
+
+	auto entity_destroy(Scene &p_scene, entt::entity p_entity) -> void
+	{
+		p_scene.registry.destroy(p_entity);
+	}
 }
