@@ -1,10 +1,53 @@
 .vs/
 .idea/
 .vscode/
-resources/scripts/bin/
-resources/scripts/obj/
-bin/
-obj/
-cmake-build-debug-visual-studio/
-lib/
+*.log
 out/
+cmake-build-debug-visual-studio/
+cmake-build-release-visual-studio/
+bin/
+lib/
+
+build/
+
+*.DotSettings.User
+
+# Compiled Object files
+*.slo
+*.lo
+*.o
+*.obj
+
+# Precompiled Headers
+*.gch
+*.pch
+
+# Compiled Dynamic libraries
+*.so
+*.dylib
+*.dll
+
+# Fortran module files
+*.mod
+
+# Compiled Static libraries
+*.lai
+*.la
+*.a
+*.lib
+
+# Executables
+*.exe
+*.out
+*.app
+
+# ddc
+test_project/cache/
+test_project/assets/meshes/main_sponza/
+*.tcache
+
+#assets
+*.tmeta
+
+# CMake
+CMakeCache.txt

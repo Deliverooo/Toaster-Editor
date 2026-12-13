@@ -127,7 +127,7 @@ namespace tste
 		stbi_image_free(pixel_data);
 
 		// TODO: Allow import settings to dictate compression properties
-		// error_code = ktxTexture2_CompressBasis(ktx_texture, 67u);
+		// error_code = ktxTexture2_CompressBasis(ktx_texture, 1u);
 		if (error_code != KTX_SUCCESS)
 		{
 			ktxTexture_Destroy(ktxTexture(ktx_texture));
@@ -2007,7 +2007,7 @@ namespace tste
 
 		if (!completed_jobs.empty())
 		{
-			std::for_each(std::execution::seq, completed_jobs.begin(), completed_jobs.end(), [&p_mngr](const CompletedDiskJob &p_job) -> void
+			std::for_each(std::execution::unseq, completed_jobs.begin(), completed_jobs.end(), [&p_mngr](const CompletedDiskJob &p_job) -> void
 			{
 				switch (p_job.type)
 				{
@@ -2108,6 +2108,7 @@ namespace tste
 		}
 
 		const AssetMetadata *metadata{asset_registry_try_get(p_mngr.registry, p_id)};
+		TST_LOG_TRACE("Attempting to load texture: {}", metadata->path.string());
 		if (!metadata)
 		{
 			TST_LOG_WARN("Texture asset {} has no metadata", p_id);
@@ -2141,6 +2142,8 @@ namespace tste
 
 			asset->state        = EAssetState::eReady;
 			asset->stateTracker = nullptr;
+
+			TST_LOG_INFO("Texture is ready: {}", asset->id);
 		});
 
 		p_mngr.loadedTextures[p_id] = out_handle;

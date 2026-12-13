@@ -1,0 +1,14 @@
+{
+	"version": 1,
+	"albedoColour": [1, 1, 1, 1],
+	"roughness": 0,
+	"metalness": 0,
+	"backfaceCulling": true,
+	"transparent": false,
+	"textures": {
+		"albedoMap": "0xb70ccbf204e2f958",
+		"normalMap": "0x723dfb30dd850df2",
+		"roughnessMap": "0x0000000000000000",
+		"metalnessMap": "0x0000000000000000"
+	}
+}

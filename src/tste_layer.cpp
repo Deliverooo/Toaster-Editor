@@ -114,10 +114,10 @@ namespace tste
 							  .frameCtx = p_app.frameCtx,
 							  .resourceHeap = p_app.resourceHeap,
 							  .samplerHeap = p_app.samplerHeap,
-							  .cacheDirectory = "C:/ToasterEngine/Test/cache"
-						  }, "C:/ToasterEngine/Test/assets");
+							  .cacheDirectory = "C:/dev/Toaster-Editor/test_project/cache"
+						  }, "C:/dev/Toaster-Editor/test_project/assets");
 
-		scene_create(p_layer.scene, p_layer.assetMngr, "Test_Scene");
+		scene_create(p_layer.scene, p_layer.assetMngr, p_app.transformMngr, "Test_Scene");
 
 		scene_renderer_create(p_layer.sceneRenderer, p_app.frameCtx, p_layer.scene, p_layer.shaderLib, p_layer.samplers, {.initialSize = {1280u, 720u}});
 		#pragma region camera
@@ -136,7 +136,7 @@ namespace tste
 
 		asset_registry_scan(p_layer.assetMngr.registry);
 
-		AssetID environment_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "meshes/main_sponza/textures/kloppenheim_05_4k.hdr")};
+		AssetID environment_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "meshes/main_sponza/main_sponza/textures/kloppenheim_05_4k.hdr")};
 		// AssetID                environment_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "environments/overcast_soil_puresky_2k.hdr")};
 		EnvironmentAssetHandle environment_asset{environment_asset_load(p_layer.assetMngr, environment_asset_id)};
 		scene_set_environment(p_layer.scene, environment_asset);
@@ -145,8 +145,8 @@ namespace tste
 		AssetID texture_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "textures/olive_delights.jpg")};
 		p_layer.testTexture = texture_asset_load(p_layer.assetMngr, texture_asset_id);
 
-		AssetID prefab_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "meshes/Orbo_Geo.gltf")};
-		// AssetID prefab_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "meshes/main_sponza/NewSponza_Main_glTF_003.gltf")};
+		// AssetID prefab_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "meshes/Orbo_Geo.gltf")};
+		AssetID prefab_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "meshes/main_sponza/main_sponza/NewSponza_Main_glTF_003.gltf")};
 		p_layer.testPrefab = prefab_asset_load(p_layer.assetMngr, prefab_asset_id);
 
 		p_layer.testEntity                                                                      = entity_create(p_layer.scene);
@@ -157,8 +157,6 @@ namespace tste
 	auto tste_destroy(Application &p_app, TSTELayer &p_layer) -> void
 	{
 		entity_destroy(p_layer.scene, p_layer.testEntity);
-		// static_mesh_asset_release(p_layer.assetMngr, p_layer.testPrefabSubAssetMesh);
-		prefab_asset_release(p_layer.assetMngr, p_layer.testPrefab);
 		texture_asset_release(p_layer.assetMngr, p_layer.testTexture);
 
 		material_asset_release(p_layer.assetMngr, p_layer.defaultMaterial);
@@ -212,7 +210,6 @@ namespace tste
 		if (p_layer.needResize)
 		{
 			p_layer.needResize = false;
-			TST_DEBUG_LOG_TRACE("Resizing main viewport");
 
 			scene_renderer_on_resize(p_layer.sceneRenderer, p_layer.viewportSize);
 			gpu::defer_texture_deletion_n(p_app.frameCtx, p_layer.colourRenderTarget);
@@ -255,6 +252,15 @@ namespace tste
 
 		#pragma endregion
 
+		{
+			const auto view{p_layer.scene.registry.view<HierarchyComponent, TransformComponent>()};
+			view.each([](const HierarchyComponent &p_hc, TransformComponent &p_tc) -> void
+			{
+				if (p_tc.framesDirty > 0u)
+				{
+				}
+			});
+		}
 		uint32 active_point_light_count{0u};
 		{
 			auto mapped{static_cast<PointLight *>(p_layer.scene.lightEnvironment.pointLightMappedDatas[frame_index])};
@@ -455,7 +461,7 @@ namespace tste
 					.clearValue = gpu::ClearColourValue{1.0f, 0.0f, 1.0f, 1.0f},
 					.renderTarget = swapchain_target,
 					.resolveTarget = nullptr,
-					.usageOp = gpu::EAttachmentUsageOP::eClearStore,
+					.usageOp = gpu::EAttachmentUsageOP::eLoadStore,
 					.resolveMode = gpu::EAttachmentResolveMode::eNone
 				}
 			}
@@ -464,6 +470,7 @@ namespace tste
 		gpu::cmd_begin_rendering(p_app.gpuCtx, p_cmd, rendering_info);
 		ImGui_ImplToaster_RenderDrawData(ig::GetDrawData(), p_cmd);
 		gpu::cmd_end_rendering(p_app.gpuCtx, p_cmd);
+
 	}
 
 	auto tste_on_event(Application &p_app, TSTELayer &p_layer, knl::Event &p_event) -> void

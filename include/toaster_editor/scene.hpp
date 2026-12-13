@@ -5,6 +5,11 @@
 #include "light_environment.hpp"
 #include "asset/asset.hpp"
 
+namespace toaster::rnd
+{
+	struct TransformManager;
+}
+
 namespace tste
 {
 	struct EditorAssetManager;
@@ -13,6 +18,7 @@ namespace tste
 	struct Scene
 	{
 		TST_DEPENDS(EditorAssetManager*, assetMngr);
+		TST_DEPENDS(rnd::TransformManager*, transformMngr);
 
 		String   name;
 		Registry registry;
@@ -21,7 +27,7 @@ namespace tste
 		EnvironmentAssetHandle currentEnvironment;
 	};
 
-	auto scene_create(Scene &p_out_scene, EditorAssetManager &p_asset_mngr, StringView p_name = "New_Scene") -> void;
+	auto scene_create(Scene &p_out_scene, EditorAssetManager &p_asset_mngr, rnd::TransformManager *p_transform_mngr, StringView p_name = "New_Scene") -> void;
 	auto scene_destroy(Scene &p_scene) -> void;
 
 	auto scene_set_environment(Scene &p_scene, EnvironmentAssetHandle p_environment) -> void;
