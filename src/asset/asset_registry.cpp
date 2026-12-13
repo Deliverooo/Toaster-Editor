@@ -97,12 +97,13 @@ namespace tste
 	{
 		const AssetID new_id{asset_id_generate()};
 
+		const String asset_name{p_path.filename().string()};
 		p_registry.idToMeta[new_id] = AssetMetadata{
 			.id = new_id,
 			.path = p_path,
 			.sourceWriteTime = 0ull,
 			.type = p_type,
-			.importSettings = asset_import_settings_default(p_type)
+			.importSettings = asset_import_settings_default(p_type, asset_name)
 		};
 		const AssetPathKey key{asset_path_key_make(p_registry.rootDirectory, p_path)};
 		p_registry.pathKeyToId[key] = new_id;
@@ -228,9 +229,10 @@ namespace tste
 
 			if (!is_valid_metadata)
 			{
-				metadata.id             = asset_id_generate();
-				metadata.type           = asset_type;
-				metadata.importSettings = asset_import_settings_default(asset_type);
+				metadata.id   = asset_id_generate();
+				metadata.type = asset_type;
+				const String asset_name{absolute_path.filename().string()};
+				metadata.importSettings = asset_import_settings_default(asset_type, asset_name);
 				metadata_needs_resave   = true;
 			}
 
@@ -268,7 +270,7 @@ namespace tste
 						.sourceWriteTime = metadata.sourceWriteTime,
 						.metaWriteTime = metadata.metaWriteTime,
 						.type = sub_asset.type,
-						.importSettings = asset_import_settings_default(sub_asset.type)
+						.importSettings = asset_import_settings_default(sub_asset.type, sub_asset.name)
 					};
 				}
 			}

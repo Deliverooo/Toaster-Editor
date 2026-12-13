@@ -113,7 +113,7 @@ void main()
     kd *= 1.0f - glob.metalness;
 
     float3 diffuse_irradiance = SAMPLE_CUBE(pcs.diffuseIrradianceMapHeapSlot, pcs.samplerId, glob.normal, 0u).rgb;
-//    diffuse_irradiance *= 0.3f;
+    //    diffuse_irradiance *= 0.3f;
 
     float3 diffuse_ambient = kd * diffuse_irradiance * glob.albedo.rgb;
 
@@ -125,7 +125,5 @@ void main()
     float4 final_colour = float4(ambient, 1.0f);
     final_colour.a *= glob.albedo.a;
 
-    //    final_colour = float4(float3(glob.metalness), 1.0f);
-
-    o_Colour = float4(glob.albedo.rgb, 1.0f);
+    o_Colour = float4(final_colour.rgb, 1.0f);
 }

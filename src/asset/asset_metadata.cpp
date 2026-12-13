@@ -115,7 +115,7 @@ namespace tste
 
 		p_out_metadata.id             = id;
 		p_out_metadata.type           = asset_type_from_string(type_str);
-		p_out_metadata.importSettings = asset_import_settings_default(p_out_metadata.type);
+		p_out_metadata.importSettings = asset_import_settings_default(p_out_metadata.type, "");
 		p_out_metadata.metaWriteTime  = std::filesystem::last_write_time(p_src_path).time_since_epoch().count();
 
 		simdjson::ondemand::object import_obj;

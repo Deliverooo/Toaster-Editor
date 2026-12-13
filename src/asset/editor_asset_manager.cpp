@@ -87,7 +87,12 @@ namespace tste
 		const uint32 mip_levels{1u};
 
 		const gpu::EFormat format{p_import_settings.srgb ? gpu::EFormat::eR8G8B8A8Srgb : gpu::EFormat::eR8G8B8A8Unorm};
-		const uint32       vk_format{gpu::vk_format_from_format(format)};
+
+		if (!p_import_settings.srgb)
+		{
+			TST_LOG_INFO("Decoding normal map: {}", p_path.string());
+		}
+		const uint32 vk_format{gpu::vk_format_from_format(format)};
 
 		ktxTextureCreateInfo ktx_texture_create_info{
 			.vkFormat = vk_format,
@@ -467,7 +472,12 @@ namespace tste
 		const uint32 mip_levels{1u};
 
 		const gpu::EFormat format{p_import_settings.srgb ? gpu::EFormat::eR8G8B8A8Srgb : gpu::EFormat::eR8G8B8A8Unorm};
-		const uint32       vk_format{gpu::vk_format_from_format(format)};
+
+		if (!p_import_settings.srgb)
+		{
+			TST_LOG_INFO("Decoding embedded normal map");
+		}
+		const uint32 vk_format{gpu::vk_format_from_format(format)};
 
 		ktxTextureCreateInfo ktx_texture_create_info{
 			.vkFormat = vk_format,
@@ -567,8 +577,8 @@ namespace tste
 		if (material.alphaMode != fastgltf::AlphaMode::Opaque)
 			p_out_payload->assetData.flags |= rnd::EMaterialFlagBits::eTransparent;
 
-		p_out_payload->assetData.roughness = material.pbrData.roughnessFactor;
-		p_out_payload->assetData.metalness = material.pbrData.metallicFactor;
+		p_out_payload->assetData.roughness = std::min(0.05f, std::fabs(material.pbrData.roughnessFactor - 0.3f));
+		p_out_payload->assetData.metalness = 1.0f - material.pbrData.metallicFactor;
 		if (material.doubleSided)
 			p_out_payload->assetData.flags &= ~rnd::EMaterialFlagBits::eBackfaceCulling;
 
@@ -1944,39 +1954,42 @@ namespace tste
 		completed_jobs.swap(p_mngr.completedJobs);
 		mtx_unlock(&p_mngr.jobQueueMtx);
 
-		for (const auto &job: completed_jobs)
+		if (!completed_jobs.empty())
 		{
-			switch (job.type)
+			std::for_each(std::execution::par_unseq, completed_jobs.begin(), completed_jobs.end(), [&p_mngr](const CompletedDiskJob &p_job) -> void
 			{
-				case EAssetType::eTexture:
+				switch (p_job.type)
 				{
-					_process_completed_texture_job(p_mngr, job);
-					break;
+					case EAssetType::eTexture:
+					{
+						_process_completed_texture_job(p_mngr, p_job);
+						break;
+					}
+					case EAssetType::eMaterial:
+					{
+						_process_completed_material_job(p_mngr, p_job);
+						break;
+					}
+					case EAssetType::eStaticMesh:
+					{
+						_process_completed_static_mesh_job(p_mngr, p_job);
+						break;
+					}
+					case EAssetType::ePrefab:
+					{
+						TST_LOG_INFO("Completed prefab job");
+						break;
+					}
+					case EAssetType::eEnvironment:
+					{
+						_process_completed_environment_job(p_mngr, p_job);
+						break;
+					}
+					default: break;
 				}
-				case EAssetType::eMaterial:
-				{
-					_process_completed_material_job(p_mngr, job);
-					break;
-				}
-				case EAssetType::eStaticMesh:
-				{
-					_process_completed_static_mesh_job(p_mngr, job);
-					break;
-				}
-				case EAssetType::ePrefab:
-				{
-					TST_LOG_INFO("Completed prefab job");
-					break;
-				}
-				case EAssetType::eEnvironment:
-				{
-					_process_completed_environment_job(p_mngr, job);
-					break;
-				}
-				default: break;
-			}
 
-			_destroy_job_payload(job);
+				_destroy_job_payload(p_job);
+			});
 		}
 
 		// Remove all unused assets
@@ -2045,7 +2058,10 @@ namespace tste
 
 		const AssetMetadata *metadata{asset_registry_try_get(p_mngr.registry, p_id)};
 		if (!metadata)
+		{
+			TST_LOG_WARN("Texture asset {} has no metadata", p_id);
 			return nullptr;
+		}
 
 		TST_ASSERT_MSG(metadata->type == EAssetType::eTexture, "Texture asset's metadata is of a different type to texture!");
 

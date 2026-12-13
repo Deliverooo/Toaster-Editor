@@ -37,11 +37,16 @@ namespace tste
 
 	using AssetImportSettings = std::variant<TextureImportSettings, PrefabImportSettings, EnvironmentImportSettings, std::monostate>;
 
-	constexpr auto asset_import_settings_default(EAssetType p_type) -> AssetImportSettings
+	// Asset name hint allows for textures with "normal" or "albedo" in their name to automatically determine their import settings
+	inline auto asset_import_settings_default(EAssetType p_type, StringView p_asset_name_hint) -> AssetImportSettings
 	{
 		switch (p_type)
 		{
-			case EAssetType::eTexture: return TextureImportSettings{.generateMips = false};
+			case EAssetType::eTexture:
+			{
+				const bool likely_normal_map{p_asset_name_hint.contains("normal") || p_asset_name_hint.contains("Normal")};
+				return TextureImportSettings{.srgb = !likely_normal_map, .generateMips = false};
+			}
 			case EAssetType::ePrefab: return PrefabImportSettings{};
 			case EAssetType::eEnvironment: return EnvironmentImportSettings{};
 			case EAssetType::eMax: default: return std::monostate{};
