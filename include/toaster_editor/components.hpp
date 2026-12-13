@@ -9,7 +9,7 @@
 namespace toaster::rnd
 {
 	struct StaticMesh;
-	TST_DECLARE_HANDLE(StaticMesh);
+	TST_DECLARE_HANDLE(StaticMesh,);
 
 	using TransformID = uint32;
 }
@@ -68,11 +68,17 @@ namespace tste
 		rnd::TransformID transformId{UINT32_MAX};
 	};
 
-	struct RelationshipComponent
+	struct HierarchyComponent
 	{
 		entt::entity parent{entt::null};
 		entt::entity firstChild{entt::null};
 		entt::entity prevSibling{entt::null};
 		entt::entity nextSibling{entt::null};
+	};
+
+	struct PrefabInstanceComponent
+	{
+		PrefabAssetHandle prefab{nullptr};
+		bool              isInstantiated{false};
 	};
 }

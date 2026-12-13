@@ -29,6 +29,55 @@
 
 namespace tste
 {
+	auto prefab_instantiation_system_update(Application &p_app, TSTELayer &p_layer) -> void
+	{
+		Scene &scene{p_layer.scene};
+
+		auto view{scene.registry.view<PrefabInstanceComponent, TransformComponent>()};
+		for (auto [root_entity, pic, root_tc]: view.each())
+		{
+			if (pic.isInstantiated)
+				continue;
+
+			const PrefabAsset *prefab{prefab_asset_get(p_layer.assetMngr, pic.prefab)};
+			if (!prefab || prefab->state != EAssetState::eReady)
+				continue;
+
+			Vector<entt::entity> spawned(prefab->nodes.size(), entt::null);
+
+			for (uint32 i{0u}; i < prefab->nodes.size(); ++i)
+			{
+				const PrefabNode & node{prefab->nodes[i]};
+				const entt::entity child{entity_create(scene)};
+				spawned[i] = child;
+
+				auto &tc{entity_add_component<TransformComponent>(scene, child)};
+				tc.translation = node.translation;
+				tc.orientation = node.orientation;
+				tc.scale       = node.scale;
+
+				const entt::entity parent{(node.parentIndex == UINT32_MAX) ? root_entity : spawned[node.parentIndex]};
+				entity_attach_child(scene, parent, child);
+
+				if (node.flags & EPrefabNodeFlagBits::eHasMesh && node.meshId != c_invalidAssetId)
+				{
+					auto &smc{entity_add_component<StaticMeshComponent>(scene, child)};
+					smc.staticMesh = static_mesh_asset_load(p_layer.assetMngr, node.meshId);
+
+					entity_add_component<GPUTransformComponent>(scene, child, rnd::transform_create(p_app.transformMngr, tc.getTransform()));
+				}
+
+				if (node.flags & EPrefabNodeFlagBits::eHasPointLight)
+				{
+					auto &plc{entity_add_component<PointLightComponent>(scene, child)};
+					plc.colour = node.pointLightColour;
+				}
+			}
+
+			pic.isInstantiated = true;
+		}
+	}
+
 	auto tste_init(Application &p_app, TSTELayer &p_layer) -> void
 	{
 		constexpr gpu::TextureDesc colour_render_target_desc{
@@ -87,7 +136,8 @@ namespace tste
 
 		asset_registry_scan(p_layer.assetMngr.registry);
 
-		AssetID                environment_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "environments/overcast_soil_puresky_2k.hdr")};
+		AssetID environment_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "meshes/main_sponza/textures/kloppenheim_05_4k.hdr")};
+		// AssetID                environment_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "environments/overcast_soil_puresky_2k.hdr")};
 		EnvironmentAssetHandle environment_asset{environment_asset_load(p_layer.assetMngr, environment_asset_id)};
 		scene_set_environment(p_layer.scene, environment_asset);
 		environment_asset_release(p_layer.assetMngr, environment_asset);
@@ -95,34 +145,19 @@ namespace tste
 		AssetID texture_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "textures/olive_delights.jpg")};
 		p_layer.testTexture = texture_asset_load(p_layer.assetMngr, texture_asset_id);
 
-		AssetID prefab_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "meshes/main_sponza/NewSponza_Main_glTF_003.gltf")};
+		AssetID prefab_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "meshes/Orbo_Geo.gltf")};
+		// AssetID prefab_asset_id{asset_registry_get_from_path(p_layer.assetMngr.registry, "meshes/main_sponza/NewSponza_Main_glTF_003.gltf")};
 		p_layer.testPrefab = prefab_asset_load(p_layer.assetMngr, prefab_asset_id);
 
-		p_layer.testEntity = entity_create(p_layer.scene);
-
-		auto &smc{entity_add_component<StaticMeshComponent>(p_layer.scene, p_layer.testEntity)};
-		auto &tc{entity_add_component<TransformComponent>(p_layer.scene, p_layer.testEntity)};
-		auto &gpu_tc{entity_add_component<GPUTransformComponent>(p_layer.scene, p_layer.testEntity, rnd::transform_create(p_app.transformMngr))};
-
-		auto sub_assets{prefab_asset_get_sub_assets(p_layer.assetMngr, prefab_asset_id)};
-
-		for (auto &sub_asset: *sub_assets)
-		{
-			if (sub_asset.type == EAssetType::eStaticMesh)
-			{
-				p_layer.testPrefabSubAssetMesh = static_mesh_asset_load(p_layer.assetMngr, sub_asset.id);
-				break;
-			}
-		}
-
-		TST_PERMA_ASSERT(p_layer.testPrefabSubAssetMesh);
-		smc.staticMesh = p_layer.testPrefabSubAssetMesh;
+		p_layer.testEntity                                                                      = entity_create(p_layer.scene);
+		entity_add_component<PrefabInstanceComponent>(p_layer.scene, p_layer.testEntity).prefab = p_layer.testPrefab;
+		entity_add_component<TransformComponent>(p_layer.scene, p_layer.testEntity);
 	}
 
 	auto tste_destroy(Application &p_app, TSTELayer &p_layer) -> void
 	{
 		entity_destroy(p_layer.scene, p_layer.testEntity);
-		static_mesh_asset_release(p_layer.assetMngr, p_layer.testPrefabSubAssetMesh);
+		// static_mesh_asset_release(p_layer.assetMngr, p_layer.testPrefabSubAssetMesh);
 		prefab_asset_release(p_layer.assetMngr, p_layer.testPrefab);
 		texture_asset_release(p_layer.assetMngr, p_layer.testTexture);
 
@@ -154,15 +189,20 @@ namespace tste
 		if (knl::input_is_key_down(input_ctx, knl::EKeyCode::eLeftAlt) && knl::input_is_key_pressed(input_ctx, knl::EKeyCode::eE))
 			p_app.isRunning = false;
 
-		if (knl::input_is_mouse_button_pressed(input_ctx, knl::EMouseButton::eRight))
-			knl::input_set_cursor_mode(input_ctx, knl::ECursorMode::eDisabled);
-		if (knl::input_is_mouse_button_released(input_ctx, knl::EMouseButton::eRight))
-			knl::input_set_cursor_mode(input_ctx, knl::ECursorMode::eNormal);
-
-		if (knl::input_is_mouse_button_down(input_ctx, knl::EMouseButton::eRight))
+		// if (p_layer.viewportHovered && p_layer.viewportFocused)
 		{
-			p_layer.editorCamera.onUpdate(input_ctx, 0.1f, p_dt);
+			if (knl::input_is_mouse_button_pressed(input_ctx, knl::EMouseButton::eRight))
+				knl::input_set_cursor_mode(input_ctx, knl::ECursorMode::eDisabled);
+			if (knl::input_is_mouse_button_released(input_ctx, knl::EMouseButton::eRight))
+				knl::input_set_cursor_mode(input_ctx, knl::ECursorMode::eNormal);
+
+			if (knl::input_is_mouse_button_down(input_ctx, knl::EMouseButton::eRight))
+			{
+				p_layer.editorCamera.onUpdate(input_ctx, 0.1f, p_dt);
+			}
 		}
+
+		prefab_instantiation_system_update(p_app, p_layer);
 	}
 
 	auto tste_on_render(Application &p_app, TSTELayer &p_layer, gpu::CommandListHandle p_cmd) -> void
@@ -321,36 +361,30 @@ namespace tste
 		ImGui_ImplGlfw_NewFrame();
 		ig::NewFrame();
 
-		static bool               p_open          = true;
-		static bool               opt_fullscreen  = true;
-		static ImGuiDockNodeFlags dockspace_flags = ImGuiDockNodeFlags_None;
+		const ImGuiViewport *viewport{ig::GetMainViewport()};
+		ig::SetNextWindowPos(viewport->WorkPos);
+		ig::SetNextWindowSize(viewport->WorkSize);
+		ig::SetNextWindowViewport(viewport->ID);
+		ig::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
+		ig::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
 
-		ImGuiWindowFlags window_flags = ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoDocking;
-		if (opt_fullscreen)
-		{
-			const ImGuiViewport *viewport{ig::GetMainViewport()};
-			ig::SetNextWindowPos(viewport->WorkPos);
-			ig::SetNextWindowSize(viewport->WorkSize);
-			ig::SetNextWindowViewport(viewport->ID);
-			ig::PushStyleVar(ImGuiStyleVar_WindowRounding, 0.0f);
-			ig::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-			window_flags |= ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove;
-			window_flags |= ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus;
-		}
-
-		if (dockspace_flags & ImGuiDockNodeFlags_PassthruCentralNode)
-			window_flags |= ImGuiWindowFlags_NoBackground;
+		constexpr ImGuiWindowFlags window_flags{
+			ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
+			ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNavFocus
+		};
 
 		ig::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2{0.0f, 0.0f});
-		ig::Begin("DockSpace", &p_open, window_flags);
+
+		static bool dockspace_open{true};
+		ig::Begin("DockSpace", &dockspace_open, window_flags);
 		ig::PopStyleVar();
 
-		if (opt_fullscreen)
-			ig::PopStyleVar(2);
+		ig::PopStyleVar(2);
 
 		ImGuiIO &io{ig::GetIO()};
 
-		ImGuiID dockspace_id{ig::GetID("Tste_Dockspace")};
+		ImGuiID                      dockspace_id{ig::GetID("Tste_Dockspace")};
+		constexpr ImGuiDockNodeFlags dockspace_flags{ImGuiDockNodeFlags_None};
 		ig::DockSpace(dockspace_id, ImVec2{0.0f, 0.0f}, dockspace_flags);
 
 		if (ig::BeginMenuBar())
@@ -367,10 +401,15 @@ namespace tste
 
 		ig::Begin("Settings");
 
+		// ig::Text("FPS: %d", p_app.fps);
+
 		ig::End(); // Settings
 
 		constexpr ImGuiWindowFlags viewport_flags{ImGuiWindowFlags_NoScrollbar};
 		ig::Begin("Viewport", nullptr, viewport_flags);
+
+		p_layer.viewportHovered = ig::IsWindowHovered();
+		p_layer.viewportFocused = ig::IsWindowFocused();
 
 		const ImVec2      im_viewport_size{ig::GetWindowSize()};
 		const math::UInt2 viewport_size{static_cast<uint32>(im_viewport_size.x), static_cast<uint32>(im_viewport_size.y)};
@@ -387,14 +426,26 @@ namespace tste
 		p_layer.viewportSize = viewport_size;
 
 		if (valid_viewport_size)
-			ig::Image(p_layer.colourRenderTargetHeapSlot, im_viewport_size);
+			ig::Image(ImGui_ImplToaster_MakeTextureID(p_layer.colourRenderTargetHeapSlot, p_layer.samplers.heapSlots[ESamplerType::eTextureSamplerLinear]),
+					  im_viewport_size);
 
 		ig::End(); // Viewport
+
+		ig::Begin("Test");
+
+		const TextureAsset *texture_asset{texture_asset_get(p_layer.assetMngr, p_layer.testTexture)};
+		if (texture_asset)
+		{
+			ImTextureID texture_id{ImGui_ImplToaster_MakeTextureID(texture_asset->shaderReadHeapSlot, p_layer.samplers.heapSlots[ESamplerType::eTextureSamplerNearest])};
+			ig::Image(texture_id, {100u, 100u});
+		}
+		ig::End(); // Test
 
 		ig::End(); // Dockspace
 
 		ig::Render();
 
+		// Render the ImGui draw data for the main viewport to the swapchain
 		const gpu::TextureHandle swapchain_target{p_app.window.currentTexture};
 
 		const gpu::RenderingInfo rendering_info{

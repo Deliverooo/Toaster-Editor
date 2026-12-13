@@ -49,11 +49,13 @@ namespace tste
 
 	constexpr AssetID c_errorTextureId{1ull};
 	constexpr AssetID c_defaultEnvironmentId{2ull};
+	constexpr AssetID c_defaultMaterialId{3ull};
 
 	struct BuiltinAssets
 	{
 		TextureAssetHandle     errorTexture;
 		EnvironmentAssetHandle defaultEnvironment;
+		MaterialAssetHandle    defaultMaterial;
 	};
 
 	struct EditorAssetManager
@@ -121,6 +123,8 @@ namespace tste
 	auto material_asset_create_new(EditorAssetManager &p_mngr, const std::filesystem::path &p_relative_dir, StringView p_name) -> AssetID;
 	auto material_asset_save(EditorAssetManager &p_mngr, MaterialAssetHandle p_material) -> bool;
 
+	auto material_asset_create_from_memory(EditorAssetManager &p_mngr, AssetID p_id) -> MaterialAssetHandle;
+
 	#pragma endregion
 
 	#pragma region static mesh asset
@@ -144,6 +148,9 @@ namespace tste
 	auto prefab_asset_release(EditorAssetManager &p_mngr, PrefabAssetHandle p_handle) -> void;
 
 	auto prefab_asset_load(EditorAssetManager &p_mngr, AssetID p_id) -> PrefabAssetHandle;
+
+	auto prefab_asset_get(EditorAssetManager &p_mngr, PrefabAssetHandle p_handle) -> PrefabAsset *;
+	auto prefab_asset_get(const EditorAssetManager &p_mngr, PrefabAssetHandle p_handle) -> const PrefabAsset *;
 
 	auto prefab_asset_get_sub_assets(EditorAssetManager &p_mngr, AssetID p_id) -> const Vector<SubAssetEntry> *;
 

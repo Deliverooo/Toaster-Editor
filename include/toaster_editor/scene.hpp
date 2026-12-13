@@ -34,4 +34,6 @@ namespace tste
 	{
 		return p_scene.registry.emplace<TComponent>(p_entity, std::forward<TArgs>(p_args)...);
 	}
+
+	auto entity_attach_child(Scene &p_scene, entt::entity p_parent, entt::entity p_child) -> void;
 }

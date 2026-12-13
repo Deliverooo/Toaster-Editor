@@ -34,12 +34,15 @@ namespace tste
 
 		TextureAssetHandle    testTexture;
 		PrefabAssetHandle     testPrefab;
-		StaticMeshAssetHandle testPrefabSubAssetMesh;
+		// StaticMeshAssetHandle testPrefabSubAssetMesh;
 
 		entt::entity testEntity;
 
 		math::UInt2 viewportSize;
 		bool        needResize{false};
+
+		bool viewportHovered{false};
+		bool viewportFocused{false};
 	};
 
 	auto tste_init(Application &p_app, TSTELayer &p_layer) -> void;

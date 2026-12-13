@@ -1,4 +1,6 @@
 #include "toaster_editor/scene.hpp"
+
+#include "toaster_editor/components.hpp"
 #include "toaster_editor/asset/editor_asset_manager.hpp"
 
 namespace tste
@@ -36,5 +38,20 @@ namespace tste
 	auto entity_destroy(Scene &p_scene, entt::entity p_entity) -> void
 	{
 		p_scene.registry.destroy(p_entity);
+	}
+
+	auto entity_attach_child(Scene &p_scene, entt::entity p_parent, entt::entity p_child) -> void
+	{
+		auto &child_hc{p_scene.registry.get_or_emplace<HierarchyComponent>(p_child)};
+		auto &parent_hc{p_scene.registry.get_or_emplace<HierarchyComponent>(p_parent)};
+
+		child_hc.parent      = p_parent;
+		child_hc.prevSibling = entt::null;
+		child_hc.nextSibling = parent_hc.firstChild;
+
+		if (parent_hc.firstChild != entt::null)
+			p_scene.registry.get<HierarchyComponent>(parent_hc.firstChild).prevSibling = p_child;
+
+		parent_hc.firstChild = p_child;
 	}
 }

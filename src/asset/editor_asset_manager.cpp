@@ -316,12 +316,16 @@ namespace tste
 			if (primitive.type != fastgltf::PrimitiveType::Triangles || !primitive.indicesAccessor.has_value())
 				continue;
 
-			AssetID material_id{c_invalidAssetId};
+			AssetID material_id{c_defaultMaterialId};
 			if (primitive.materialIndex.has_value())
 			{
 				const uint64 gltf_material_index{primitive.materialIndex.value()};
 				if (gltf_material_index < p_scene_material_ids.size())
 					material_id = p_scene_material_ids[gltf_material_index];
+				else
+				{
+					TST_LOG_ERROR("Material index out of bounds. Material index: {} | scene materials size: {}", gltf_material_index, p_scene_material_ids.size());
+				}
 			}
 
 			uint16 local_material_index{0u};
@@ -535,15 +539,15 @@ namespace tste
 										std::span<const SubAssetEntry> p_sub_assets) -> AssetID
 	{
 		if (p_index >= p_gltf.textures.size())
-			return c_invalidAssetId;
+			return c_errorTextureId;
 
 		const fastgltf::Texture &texture{p_gltf.textures[p_index]};
 		if (!texture.imageIndex.has_value())
-			return c_invalidAssetId;
+			return c_errorTextureId;
 
 		const uint32 image_index{static_cast<uint32>(texture.imageIndex.value())};
 		if (image_index >= p_gltf.images.size())
-			return c_invalidAssetId;
+			return c_errorTextureId;
 
 		const fastgltf::Image &image{p_gltf.images[image_index]};
 
@@ -551,6 +555,8 @@ namespace tste
 		{
 			const std::filesystem::path relative_uri{uri->uri->path()};
 			const std::filesystem::path full_texture_path{p_gltf_dir / relative_uri};
+
+			TST_LOG_TRACE("Found GLTF texture {}", full_texture_path.string());
 			return asset_registry_get_from_path(p_registry, full_texture_path);
 		}
 
@@ -560,7 +566,7 @@ namespace tste
 				return sub_asset.id;
 		}
 
-		return c_invalidAssetId;
+		return c_errorTextureId;
 	}
 
 	auto _decode_gltf_material(const fastgltf::Asset &        p_gltf, uint32 p_index, const std::filesystem::path &p_gltf_dir, const AssetRegistry &p_registry,
@@ -577,7 +583,7 @@ namespace tste
 		if (material.alphaMode != fastgltf::AlphaMode::Opaque)
 			p_out_payload->assetData.flags |= rnd::EMaterialFlagBits::eTransparent;
 
-		p_out_payload->assetData.roughness = std::min(0.05f, std::fabs(material.pbrData.roughnessFactor - 0.3f));
+		p_out_payload->assetData.roughness = material.pbrData.roughnessFactor;
 		p_out_payload->assetData.metalness = 1.0f - material.pbrData.metallicFactor;
 		if (material.doubleSided)
 			p_out_payload->assetData.flags &= ~rnd::EMaterialFlagBits::eBackfaceCulling;
@@ -588,6 +594,10 @@ namespace tste
 		{
 			p_out_payload->assetData.textureIds[rnd::EMaterialTextureType::eAlbedoMap] =
 					_resolve_gltf_texture_asset_id(p_gltf, material.pbrData.baseColorTexture->textureIndex, p_gltf_dir, p_registry, p_sub_assets);
+		}
+		else
+		{
+			TST_LOG_WARN("GLTF material {} has no albedo map", p_index);
 		}
 
 		if (material.normalTexture.has_value())
@@ -739,7 +749,7 @@ namespace tste
 		const auto &                prefab_import_settings{std::get<PrefabImportSettings>(metadata->importSettings)};
 		const std::filesystem::path absolute_path{asset_registry_resolve(p_mngr.registry, p_id)};
 
-		fastgltf::Parser parser{};
+		fastgltf::Parser parser{fastgltf::Extensions::KHR_lights_punctual};
 		auto             data{fastgltf::GltfDataBuffer::FromPath(absolute_path)};
 		if (data.error() != fastgltf::Error::None)
 		{
@@ -757,7 +767,7 @@ namespace tste
 		const auto &asset{expected.get()};
 
 		// Gather all of the material sub-assets from the parent.
-		Vector<AssetID> scene_material_ids{asset.materials.size(), c_invalidAssetId};
+		Vector<AssetID> scene_material_ids(asset.materials.size(), c_invalidAssetId);
 		for (const auto &sub_asset: prefab_import_settings.subAssets)
 		{
 			if (sub_asset.type == EAssetType::eMaterial && sub_asset.index < scene_material_ids.size())
@@ -1550,10 +1560,16 @@ namespace tste
 			const auto    texture_type{static_cast<rnd::EMaterialTextureType>(i)};
 			const AssetID texture_id{payload->assetData.textureIds[texture_type]};
 
-			if (texture_id == 0)
+			if (texture_id == c_invalidAssetId)
 				continue;
 
 			const TextureAssetHandle texture_handle{texture_asset_load(p_mngr, texture_id)};
+
+			if (!texture_handle)
+			{
+				TST_LOG_WARN("Texture {} is not valid", texture_id);
+				continue;
+			}
 			asset->textureDeps[texture_type] = texture_handle;
 
 			if (const auto *texture{p_mngr.textureAssets.try_get(texture_handle)})
@@ -1601,9 +1617,16 @@ namespace tste
 		Vector<rnd::MaterialHandle> rnd_materials(payload->materialIds.size());
 		for (uint32 i{0u}; i < payload->materialIds.size(); ++i)
 		{
+			if (payload->materialIds[i] == c_defaultMaterialId)
+			{
+				TST_LOG_WARN("Invalid static mesh material");
+			}
+
 			const MaterialAssetHandle material_asset_handle{material_asset_load(p_mngr, payload->materialIds[i])};
 			asset->materialDeps[i] = material_asset_handle;
-			rnd_materials[i]       = material_asset_get(p_mngr, material_asset_handle)->material;
+
+			const MaterialAsset *material{material_asset_get(p_mngr, material_asset_handle)};
+			rnd_materials[i] = material->material;
 		}
 
 		material_table_set_materials(*p_mngr.desc.materialTblMngr, asset->defaultMaterialTable, rnd_materials);
@@ -1611,6 +1634,30 @@ namespace tste
 		math::Vector bounding_sphere{XMLoadFloat4(&payload->boundingSphere)};
 		rnd::static_mesh_upload_data(mesh_mngr, asset->staticMesh, asset->stateTracker, payload->vertices, payload->meshlets, payload->meshletVertices,
 									 payload->meshletTriangles, bounding_sphere);
+	}
+
+	auto _process_completed_prefab_job(EditorAssetManager &p_mngr, const CompletedDiskJob &p_job) -> void
+	{
+		auto it{p_mngr.loadedPrefabs.find(p_job.assetId)};
+
+		if (it == p_mngr.loadedPrefabs.end())
+			return;
+
+		auto asset{p_mngr.prefabAssets.try_get(it->second)};
+		if (!asset)
+			return;
+
+		auto payload{static_cast<DecodedPrefabPayload *>(p_job.payload)};
+
+		if (!p_job.success || !payload)
+		{
+			TST_LOG_ERROR("Failed to load prefab asset!");
+			return;
+		}
+
+		asset->nodes = payload->nodes;
+
+		asset->state = EAssetState::eReady;
 	}
 
 	auto _process_completed_environment_job(EditorAssetManager &p_mngr, const CompletedDiskJob &p_job) -> void
@@ -1909,6 +1956,10 @@ namespace tste
 																							   (uint8 *) c_default_environment_diffuse_irradiance_pixel_data.data(),
 																							   c_default_environment_diffuse_irradiance_pixel_data.size()
 																						   });
+
+		p_out_mngr.builtinAssets.defaultMaterial = material_asset_create_from_memory(p_out_mngr, c_defaultMaterialId);
+		auto material_asset{material_asset_get(p_out_mngr, p_out_mngr.builtinAssets.defaultMaterial)};
+		rnd::material_set_albedo_colour(p_out_mngr.desc.materialMngr, material_asset->material, {1.0f, 0.0f, 1.0f, 1.0f});
 	}
 
 	auto asset_mngr_destroy(EditorAssetManager &p_mngr) -> void
@@ -1923,8 +1974,8 @@ namespace tste
 
 		p_mngr.pendingDestroys.clear();
 
+		material_asset_release(p_mngr, p_mngr.builtinAssets.defaultMaterial);
 		environment_asset_release(p_mngr, p_mngr.builtinAssets.defaultEnvironment);
-
 		texture_asset_release(p_mngr, p_mngr.builtinAssets.errorTexture);
 
 		p_mngr.environmentAssets.clear();
@@ -1956,7 +2007,7 @@ namespace tste
 
 		if (!completed_jobs.empty())
 		{
-			std::for_each(std::execution::par_unseq, completed_jobs.begin(), completed_jobs.end(), [&p_mngr](const CompletedDiskJob &p_job) -> void
+			std::for_each(std::execution::seq, completed_jobs.begin(), completed_jobs.end(), [&p_mngr](const CompletedDiskJob &p_job) -> void
 			{
 				switch (p_job.type)
 				{
@@ -1977,7 +2028,7 @@ namespace tste
 					}
 					case EAssetType::ePrefab:
 					{
-						TST_LOG_INFO("Completed prefab job");
+						_process_completed_prefab_job(p_mngr, p_job);
 						break;
 					}
 					case EAssetType::eEnvironment:
@@ -2398,6 +2449,17 @@ namespace tste
 		return true;
 	}
 
+	auto material_asset_create_from_memory(EditorAssetManager &p_mngr, AssetID p_id) -> MaterialAssetHandle
+	{
+		MaterialAsset             material_asset{.id = p_id, .refCount = 1u, .state = EAssetState::eReady, .material = rnd::material_create(p_mngr.desc.materialMngr)};
+		const MaterialAssetHandle out_handle{p_mngr.materialAssets.emplace(material_asset)};
+
+		if (p_id != c_invalidAssetId)
+			p_mngr.loadedMaterials[p_id] = out_handle;
+
+		return out_handle;
+	}
+
 	auto static_mesh_asset_acquire(EditorAssetManager &p_mngr, StaticMeshAssetHandle p_handle) -> void
 	{
 		StaticMeshAsset &asset{p_mngr.staticMeshAssets[p_handle]};
@@ -2543,6 +2605,16 @@ namespace tste
 		_dispatch_prefab_load_job(p_mngr, p_id, cache_path);
 
 		return out_handle;
+	}
+
+	auto prefab_asset_get(EditorAssetManager &p_mngr, PrefabAssetHandle p_handle) -> PrefabAsset *
+	{
+		return p_mngr.prefabAssets.try_get(p_handle);
+	}
+
+	auto prefab_asset_get(const EditorAssetManager &p_mngr, PrefabAssetHandle p_handle) -> const PrefabAsset *
+	{
+		return p_mngr.prefabAssets.try_get(p_handle);
 	}
 
 	auto prefab_asset_get_sub_assets(EditorAssetManager &p_mngr, AssetID p_id) -> const Vector<SubAssetEntry> *
