@@ -71,13 +71,26 @@ namespace tste
 		auto &child_hc{p_scene.registry.get_or_emplace<HierarchyComponent>(p_child)};
 		auto &parent_hc{p_scene.registry.get_or_emplace<HierarchyComponent>(p_parent)};
 
-		child_hc.parent      = p_parent;
-		child_hc.prevSibling = entt::null;
-		child_hc.nextSibling = parent_hc.firstChild;
+		child_hc.parent = p_parent;
+		parent_hc.children.push_back(p_child);
+	}
 
-		if (parent_hc.firstChild != entt::null)
-			p_scene.registry.get<HierarchyComponent>(parent_hc.firstChild).prevSibling = p_child;
+	auto entity_remove_child(Scene &p_scene, entt::entity p_parent, entt::entity p_child) -> void
+	{
+		auto &child_hc{p_scene.registry.get_or_emplace<HierarchyComponent>(p_child)};
+		auto &parent_hc{p_scene.registry.get_or_emplace<HierarchyComponent>(p_parent)};
 
-		parent_hc.firstChild = p_child;
+		child_hc.parent = entt::null;
+		std::erase(parent_hc.children, p_child);
+	}
+
+	auto entity_get_world_transform(Scene &p_scene, entt::entity p_entity) -> math::Matrix
+	{
+		math::Matrix transform{XMMatrixIdentity()};
+		entt::entity parent{entity_get_component<HierarchyComponent>(p_scene, p_entity).parent};
+		if (parent != entt::null)
+			transform = entity_get_world_transform(p_scene, parent);
+
+		return transform * entity_get_component<TransformComponent>(p_scene, p_entity).getTransform();
 	}
 }

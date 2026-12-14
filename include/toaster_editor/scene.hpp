@@ -41,5 +41,14 @@ namespace tste
 		return p_scene.registry.emplace<TComponent>(p_entity, std::forward<TArgs>(p_args)...);
 	}
 
+	template<typename TComponent>
+	auto entity_get_component(Scene &p_scene, entt::entity p_entity) -> TComponent &
+	{
+		return p_scene.registry.get<TComponent>(p_entity);
+	}
+
 	auto entity_attach_child(Scene &p_scene, entt::entity p_parent, entt::entity p_child) -> void;
+	auto entity_remove_child(Scene &p_scene, entt::entity p_parent, entt::entity p_child) -> void;
+
+	auto entity_get_world_transform(Scene &p_scene, entt::entity p_entity) -> math::Matrix;
 }

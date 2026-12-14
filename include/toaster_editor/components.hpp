@@ -70,10 +70,8 @@ namespace tste
 
 	struct HierarchyComponent
 	{
-		entt::entity parent{entt::null};
-		entt::entity firstChild{entt::null};
-		entt::entity prevSibling{entt::null};
-		entt::entity nextSibling{entt::null};
+		Vector<entt::entity> children;
+		entt::entity         parent{entt::null};
 	};
 
 	struct PrefabInstanceComponent

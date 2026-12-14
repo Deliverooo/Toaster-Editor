@@ -187,12 +187,20 @@ namespace tste
 		if (knl::input_is_key_down(input_ctx, knl::EKeyCode::eLeftAlt) && knl::input_is_key_pressed(input_ctx, knl::EKeyCode::eE))
 			p_app.isRunning = false;
 
-		// if (p_layer.viewportHovered && p_layer.viewportFocused)
+		TST_LOG_INFO("Hovered: {} | Focused: {}", p_layer.viewportHovered, p_layer.viewportFocused);
+
+		if (p_layer.viewportHovered && p_layer.viewportFocused)
 		{
 			if (knl::input_is_mouse_button_pressed(input_ctx, knl::EMouseButton::eRight))
+			{
 				knl::input_set_cursor_mode(input_ctx, knl::ECursorMode::eDisabled);
+				ig::GetIO().ConfigFlags |= ImGuiConfigFlags_NoMouse;
+			}
 			if (knl::input_is_mouse_button_released(input_ctx, knl::EMouseButton::eRight))
+			{
 				knl::input_set_cursor_mode(input_ctx, knl::ECursorMode::eNormal);
+				ig::GetIO().ConfigFlags &= ~ImGuiConfigFlags_NoMouse;
+			}
 
 			if (knl::input_is_mouse_button_down(input_ctx, knl::EMouseButton::eRight))
 			{
@@ -278,12 +286,12 @@ namespace tste
 		}
 		{
 			const auto view{p_layer.scene.registry.view<TransformComponent, GPUTransformComponent>()};
-			view.each([&p_app, frame_index](TransformComponent &p_tc, const GPUTransformComponent &p_gpu_tc) -> void
+			view.each([&p_app, &p_layer, frame_index](entt::entity p_entity, TransformComponent &p_tc, const GPUTransformComponent &p_gpu_tc) -> void
 			{
 				if (p_tc.framesDirty > 0u)
 				{
 					--p_tc.framesDirty;
-					rnd::transform_update(p_app.transformMngr, frame_index, p_gpu_tc.transformId, p_tc.getTransform());
+					rnd::transform_update(p_app.transformMngr, frame_index, p_gpu_tc.transformId, entity_get_world_transform(p_layer.scene, p_entity));
 				}
 			});
 		}
@@ -470,7 +478,6 @@ namespace tste
 		gpu::cmd_begin_rendering(p_app.gpuCtx, p_cmd, rendering_info);
 		ImGui_ImplToaster_RenderDrawData(ig::GetDrawData(), p_cmd);
 		gpu::cmd_end_rendering(p_app.gpuCtx, p_cmd);
-
 	}
 
 	auto tste_on_event(Application &p_app, TSTELayer &p_layer, knl::Event &p_event) -> void
