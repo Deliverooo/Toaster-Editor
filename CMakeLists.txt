@@ -126,6 +126,11 @@ FetchContent_Declare(
 		URL https://github.com/zeux/meshoptimizer/archive/refs/heads/master.zip
 )
 
+FetchContent_Declare(
+		taskflow
+		URL https://github.com/taskflow/taskflow/archive/refs/heads/master.zip
+)
+
 FetchContent_MakeAvailable(imgui)
 FetchContent_MakeAvailable(entt)
 FetchContent_MakeAvailable(jolt)
@@ -134,6 +139,7 @@ FetchContent_MakeAvailable(simdjson)
 FetchContent_MakeAvailable(fastgltf)
 FetchContent_MakeAvailable(tracy)
 FetchContent_MakeAvailable(meshopt)
+FetchContent_MakeAvailable(taskflow)
 
 target_link_libraries(toaster_editor PRIVATE
 		Toaster::ToastKernel
@@ -147,6 +153,7 @@ target_link_libraries(toaster_editor PRIVATE
 		Toaster::stb
 		ImGui
 		Tracy::TracyClient
+		Taskflow::Taskflow
 )
 
 set(SHADER_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/resources/shaders)
