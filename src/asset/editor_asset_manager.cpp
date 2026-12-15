@@ -1,6 +1,7 @@
 #include "toaster_editor/asset/editor_asset_manager.hpp"
 #include "toaster_editor/asset/ddc.hpp"
 #include "toaster_editor/shader_library.hpp"
+#include "toaster_editor/samplers.hpp"
 
 #include <execution>
 #include <print>
@@ -22,10 +23,7 @@
 #include <fastgltf/tools.hpp>
 
 #include <meshoptimizer.h>
-
-#include <stdatomic.h>
-
-#include "toaster_editor/samplers.hpp"
+#include <taskflow/algorithm/for_each.hpp>
 
 namespace fastgltf
 {
@@ -714,27 +712,27 @@ namespace tste
 		// If multiple sub-assets of the prefab are trying to be loaded at the same time,
 		// instead of toasting the entire prefab multiple times, it will only happen once,
 		// then those sub assets will wait for the current toasting job for that prefab to be finished.
-		mtx_lock(&p_mngr.toastMtx);
+		mutex_lock(p_mngr.toastMtx);
 		if (p_mngr.activeToastings.contains(p_id))
 		{
 			while (p_mngr.activeToastings.contains(p_id))
-				cnd_wait(&p_mngr.toastCnd, &p_mngr.toastMtx);
+				condition_variable_wait(p_mngr.toastCnd, p_mngr.toastMtx);
 
-			mtx_unlock(&p_mngr.toastMtx);
+			mutex_unlock(p_mngr.toastMtx);
 			return true;
 		}
 
 		p_mngr.activeToastings.insert(p_id);
 
-		mtx_unlock(&p_mngr.toastMtx);
+		mutex_unlock(p_mngr.toastMtx);
 
 		const auto release_toast_lock{
 			[&p_mngr, p_id]() -> void
 			{
-				mtx_lock(&p_mngr.toastMtx);
+				mutex_lock(p_mngr.toastMtx);
 				p_mngr.activeToastings.erase(p_id);
-				cnd_broadcast(&p_mngr.toastCnd);
-				mtx_unlock(&p_mngr.toastMtx);
+				condition_variable_notify_all(p_mngr.toastCnd);
+				mutex_unlock(p_mngr.toastMtx);
 			}
 		};
 
@@ -776,54 +774,67 @@ namespace tste
 
 		TST_LOG_TRACE("Decoding GLTF sub-assets");
 		// Decode and serialise each sub asset to .tcache in parallel
-		std::for_each(std::execution::par_unseq, prefab_import_settings.subAssets.begin(), prefab_import_settings.subAssets.end(),
-					  [&](const SubAssetEntry &p_sub_asset) -> void
-					  {
-						  const AssetMetadata *sub_asset_metadata{asset_registry_try_get(p_mngr.registry, p_sub_asset.id)};
-						  if (!sub_asset_metadata)
-							  return;
+		tf::Taskflow taskflow{};
 
-						  // Compute the sub-asset's cache path from it's metadata
-						  const std::filesystem::path sub_asset_cache_path{ddc_resolve_path(p_mngr.desc.cacheDirectory, ddc_hash_metadata(*sub_asset_metadata))};
+		tf::Task build_sub_assets{
+			taskflow.for_each_index(0u, static_cast<uint32>(prefab_import_settings.subAssets.size()), 1u, [&](uint32 p_index) -> void
+			{
+				const SubAssetEntry &p_sub_asset{prefab_import_settings.subAssets[p_index]};
 
-						  // This function only toasts the sub-assets to .tcache, it doesn't call xxx_asset_load, so the payloads don't have to be enqueued into the completedJobs.
-						  switch (p_sub_asset.type)
-						  {
-							  case EAssetType::eTexture:
-							  {
-								  DecodedTexturePayload payload{};
-								  if (_decode_embedded_gltf_texture(asset, p_sub_asset.index, std::get<TextureImportSettings>(sub_asset_metadata->importSettings),
-																	&payload))
-									  texture_binary_serialise(sub_asset_cache_path, p_sub_asset.id, payload);
-								  break;
-							  }
-							  case EAssetType::eMaterial:
-							  {
-								  DecodedMaterialPayload payload{};
-								  if (_decode_gltf_material(asset, p_sub_asset.index, absolute_path.parent_path(), p_mngr.registry, prefab_import_settings.subAssets,
-															&payload))
-									  material_binary_serialise(sub_asset_cache_path, p_sub_asset.id, payload);
-								  break;
-							  }
-							  case EAssetType::eStaticMesh:
-							  {
-								  DecodedStaticMeshPayload payload{};
-								  if (_decode_gltf_static_mesh(asset, p_sub_asset.index, scene_material_ids, &payload))
-									  static_mesh_binary_serialise(sub_asset_cache_path, p_sub_asset.id, payload);
-								  break;
-							  }
-							  default: break;
-						  }
-					  });
+				const AssetMetadata *sub_asset_metadata{asset_registry_try_get(p_mngr.registry, p_sub_asset.id)};
+				if (!sub_asset_metadata)
+					return;
+
+				// Compute the sub-asset's cache path from it's metadata
+				const std::filesystem::path sub_asset_cache_path{ddc_resolve_path(p_mngr.desc.cacheDirectory, ddc_hash_metadata(*sub_asset_metadata))};
+
+				// This function only toasts the sub-assets to .tcache, it doesn't call xxx_asset_load, so the payloads don't have to be enqueued into the completedJobs.
+				switch (p_sub_asset.type)
+				{
+					case EAssetType::eTexture:
+					{
+						DecodedTexturePayload payload{};
+						if (_decode_embedded_gltf_texture(asset, p_sub_asset.index, std::get<TextureImportSettings>(sub_asset_metadata->importSettings), &payload))
+							texture_binary_serialise(sub_asset_cache_path, p_sub_asset.id, payload);
+						break;
+					}
+					case EAssetType::eMaterial:
+					{
+						DecodedMaterialPayload payload{};
+						if (_decode_gltf_material(asset, p_sub_asset.index, absolute_path.parent_path(), p_mngr.registry, prefab_import_settings.subAssets, &payload))
+							material_binary_serialise(sub_asset_cache_path, p_sub_asset.id, payload);
+						break;
+					}
+					case EAssetType::eStaticMesh:
+					{
+						DecodedStaticMeshPayload payload{};
+						if (_decode_gltf_static_mesh(asset, p_sub_asset.index, scene_material_ids, &payload))
+							static_mesh_binary_serialise(sub_asset_cache_path, p_sub_asset.id, payload);
+						break;
+					}
+					default: break;
+				}
+			})
+		};
 
 		TST_LOG_TRACE("Flattening GLTF node hierarchy");
 
+		bool success{false};
 		// Extract the prefab nodes from the prefab's .gltf file and serialise them to .tcache
-		Vector<PrefabNode> prefab_nodes;
-		_flatten_gltf_scene_node_hierarchy(asset, prefab_import_settings, prefab_nodes);
+		tf::Task flatten_and_toast{
+			taskflow.emplace([&]() -> void
+			{
+				Vector<PrefabNode> prefab_nodes;
+				_flatten_gltf_scene_node_hierarchy(asset, prefab_import_settings, prefab_nodes);
 
-		const std::filesystem::path prefab_cache_path{ddc_resolve_path(p_mngr.desc.cacheDirectory, ddc_hash_metadata(*metadata))};
-		const bool                  success{prefab_binary_serialise(prefab_cache_path, p_id, {prefab_nodes})};
+				const std::filesystem::path prefab_cache_path{ddc_resolve_path(p_mngr.desc.cacheDirectory, ddc_hash_metadata(*metadata))};
+				success = prefab_binary_serialise(prefab_cache_path, p_id, {prefab_nodes});
+			})
+		};
+
+		flatten_and_toast.succeed(build_sub_assets);
+
+		p_mngr.executor->corun(taskflow);
 
 		release_toast_lock();
 
@@ -1223,49 +1234,47 @@ namespace tste
 	auto _dispatch_texture_load_job(EditorAssetManager &         p_mngr, AssetID p_id, const TextureImportSettings &p_import_settings,
 									const std::filesystem::path &p_cache_path) -> void
 	{
-		std::thread{
-			[&p_mngr, texture_path = asset_registry_resolve(p_mngr.registry, p_id), p_id, p_import_settings, p_cache_path]()
+		p_mngr.executor->silent_async([&p_mngr, texture_path = asset_registry_resolve(p_mngr.registry, p_id), p_id, p_import_settings, p_cache_path]()
+		{
+			auto payload{new DecodedTexturePayload{}};
+			bool success{false};
+
+			const AssetMetadata *metadata{asset_registry_try_get(p_mngr.registry, p_id)};
+			TST_PERMA_ASSERT_MSG(metadata, "Asset metadata for texture \'{}\' is nullptr", p_id);
+
+			// If the texture is a sub asset of a prefab (Embedded texture), it does not have an associated texture source file
+			const bool is_virtual{metadata->parentId != c_invalidAssetId};
+
+			// Check if the texture was previously cached and attempt to deserialise
+			std::error_code error_code{};
+			if (!p_cache_path.empty() && std::filesystem::exists(p_cache_path, error_code))
+				success = texture_binary_deserialise(p_cache_path, *payload);
+
+			// If the texture could not be deserialised or the cache path does not exist, the texture will be serialised and then copied into memory.
+			if (!success)
 			{
-				auto payload{new DecodedTexturePayload{}};
-				bool success{false};
-
-				const AssetMetadata *metadata{asset_registry_try_get(p_mngr.registry, p_id)};
-				TST_PERMA_ASSERT_MSG(metadata, "Asset metadata for texture \'{}\' is nullptr", p_id);
-
-				// If the texture is a sub asset of a prefab (Embedded texture), it does not have an associated texture source file
-				const bool is_virtual{metadata->parentId != c_invalidAssetId};
-
-				// Check if the texture was previously cached and attempt to deserialise
-				std::error_code error_code{};
-				if (!p_cache_path.empty() && std::filesystem::exists(p_cache_path, error_code))
+				// If the texture is a sub asset, we should ensure that the entire parent asset and all of it's children's .tcahce files were written to.
+				if (is_virtual && _ensure_root_toasted(p_mngr, metadata->parentId))
 					success = texture_binary_deserialise(p_cache_path, *payload);
-
-				// If the texture could not be deserialised or the cache path does not exist, the texture will be serialised and then copied into memory.
-				if (!success)
+				else if (!is_virtual) // If instead it just failed to deserialise/was not cached, decode it from it's source file and serialise to it's .tcache
 				{
-					// If the texture is a sub asset, we should ensure that the entire parent asset and all of it's children's .tcahce files were written to.
-					if (is_virtual && _ensure_root_toasted(p_mngr, metadata->parentId))
-						success = texture_binary_deserialise(p_cache_path, *payload);
-					else if (!is_virtual) // If instead it just failed to deserialise/was not cached, decode it from it's source file and serialise to it's .tcache
-					{
-						success = _decode_texture_from_disk(texture_path, p_import_settings, payload);
-						if (success && !p_cache_path.empty())
-							success = texture_binary_serialise(p_cache_path, p_id, *payload);
-					}
+					success = _decode_texture_from_disk(texture_path, p_import_settings, payload);
+					if (success && !p_cache_path.empty())
+						success = texture_binary_serialise(p_cache_path, p_id, *payload);
 				}
-
-				if (!success)
-				{
-					TST_FREE(payload->ktxData);
-					delete payload;
-					payload = nullptr;
-				}
-
-				mtx_lock(&p_mngr.jobQueueMtx);
-				p_mngr.completedJobs.emplace_back(CompletedDiskJob{.assetId = p_id, .payload = payload, .type = EAssetType::eTexture, .success = success});
-				mtx_unlock(&p_mngr.jobQueueMtx);
 			}
-		}.detach();
+
+			if (!success)
+			{
+				TST_FREE(payload->ktxData);
+				delete payload;
+				payload = nullptr;
+			}
+
+			mutex_lock(p_mngr.jobQueueMtx);
+			p_mngr.completedJobs.emplace_back(CompletedDiskJob{.assetId = p_id, .payload = payload, .type = EAssetType::eTexture, .success = success});
+			mutex_unlock(p_mngr.jobQueueMtx);
+		});
 	}
 
 	auto _dispatch_material_load_job(EditorAssetManager &p_mngr, AssetID p_id, const std::filesystem::path &p_cache_path) -> void
@@ -1306,147 +1315,151 @@ namespace tste
 			payload = nullptr;
 		}
 
-		mtx_lock(&p_mngr.jobQueueMtx);
+		mutex_lock(p_mngr.jobQueueMtx);
 		p_mngr.completedJobs.emplace_back(CompletedDiskJob{.assetId = p_id, .payload = payload, .type = EAssetType::eMaterial, .success = success});
-		mtx_unlock(&p_mngr.jobQueueMtx);
+		mutex_unlock(p_mngr.jobQueueMtx);
 	}
 
 	auto _dispatch_static_mesh_load_job(EditorAssetManager &p_mngr, AssetID p_id, const std::filesystem::path &p_cache_path) -> void
 	{
-		std::thread{
-			[&p_mngr, p_id, p_cache_path]()
+		p_mngr.executor->silent_async([&p_mngr, p_id, p_cache_path]()
+		{
+			auto payload{new DecodedStaticMeshPayload{}};
+			bool success{false};
+
+			const AssetMetadata *metadata{asset_registry_try_get(p_mngr.registry, p_id)};
+			TST_PERMA_ASSERT_MSG(metadata, "Asset metadata for static mesh [{}] is nullptr", p_id);
+
+			// If the static mesh is a sub asset of a prefab (it always is), it does not have an associated source file
+			const bool is_virtual{metadata->parentId != c_invalidAssetId};
+			TST_PERMA_ASSERT_MSG(is_virtual, "Static mesh [{}] has a invalid parent asset id. Static meshes have to be virtual (being a child asset of a prefab asset)!",
+								 p_id);
+
+			// Check if the static mesh was previously cached and attempt to deserialise
+			std::error_code error_code{};
+			if (!p_cache_path.empty() && std::filesystem::exists(p_cache_path, error_code))
+				success = static_mesh_binary_deserialise(p_cache_path, *payload);
+
+			if (!success)
 			{
-				auto payload{new DecodedStaticMeshPayload{}};
-				bool success{false};
-
-				const AssetMetadata *metadata{asset_registry_try_get(p_mngr.registry, p_id)};
-				TST_PERMA_ASSERT_MSG(metadata, "Asset metadata for static mesh [{}] is nullptr", p_id);
-
-				// If the static mesh is a sub asset of a prefab (it always is), it does not have an associated source file
-				const bool is_virtual{metadata->parentId != c_invalidAssetId};
-				TST_PERMA_ASSERT_MSG(is_virtual,
-									 "Static mesh [{}] has a invalid parent asset id. Static meshes have to be virtual (being a child asset of a prefab asset)!", p_id);
-
-				// Check if the static mesh was previously cached and attempt to deserialise
-				std::error_code error_code{};
-				if (!p_cache_path.empty() && std::filesystem::exists(p_cache_path, error_code))
+				// If the static mesh is a sub asset, we should ensure that the entire parent asset and all of it's children's .tcahce files were written to.
+				// As you cannot have standalone static mesh assets, the only option is to get the data from a prefab.
+				if (is_virtual && _ensure_root_toasted(p_mngr, metadata->parentId))
 					success = static_mesh_binary_deserialise(p_cache_path, *payload);
-
-				if (!success)
-				{
-					// If the static mesh is a sub asset, we should ensure that the entire parent asset and all of it's children's .tcahce files were written to.
-					// As you cannot have standalone static mesh assets, the only option is to get the data from a prefab.
-					if (is_virtual && _ensure_root_toasted(p_mngr, metadata->parentId))
-						success = static_mesh_binary_deserialise(p_cache_path, *payload);
-				}
-
-				if (!success)
-				{
-					delete payload;
-					payload = nullptr;
-				}
-
-				mtx_lock(&p_mngr.jobQueueMtx);
-				p_mngr.completedJobs.emplace_back(CompletedDiskJob{.assetId = p_id, .payload = payload, .type = EAssetType::eStaticMesh, .success = success});
-				mtx_unlock(&p_mngr.jobQueueMtx);
 			}
-		}.detach();
+
+			if (!success)
+			{
+				delete payload;
+				payload = nullptr;
+			}
+
+			mutex_lock(p_mngr.jobQueueMtx);
+			p_mngr.completedJobs.emplace_back(CompletedDiskJob{.assetId = p_id, .payload = payload, .type = EAssetType::eStaticMesh, .success = success});
+			mutex_unlock(p_mngr.jobQueueMtx);
+		});
 	}
 
 	auto _dispatch_prefab_load_job(EditorAssetManager &p_mngr, AssetID p_id, const std::filesystem::path &p_cache_path) -> void
 	{
-		std::thread{
-			[&p_mngr, p_id, prefab_path = asset_registry_resolve(p_mngr.registry, p_id), p_cache_path]() -> void
+		p_mngr.executor->silent_async([&p_mngr, p_id, prefab_path = asset_registry_resolve(p_mngr.registry, p_id), p_cache_path]() -> void
+		{
+			auto payload{new DecodedPrefabPayload{}};
+			bool success{false};
+
+			std::error_code error_code{};
+			if (!p_cache_path.empty() && std::filesystem::exists(p_cache_path, error_code))
+				success = prefab_binary_deserialise(p_cache_path, *payload);
+
+			if (!success)
 			{
-				auto payload{new DecodedPrefabPayload{}};
-				bool success{false};
-
-				std::error_code error_code{};
-				if (!p_cache_path.empty() && std::filesystem::exists(p_cache_path, error_code))
-					success = prefab_binary_deserialise(p_cache_path, *payload);
-
-				if (!success)
+				// For GLTF/GLB prefabs, we first will toast all of their sub-assets and then deserialise into the payload
+				const std::filesystem::path extension{prefab_path.extension()};
+				if (extension == ".gltf" || extension == ".glb")
 				{
-					// For GLTF/GLB prefabs, we first will toast all of their sub-assets and then deserialise into the payload
-					const std::filesystem::path extension{prefab_path.extension()};
-					if (extension == ".gltf" || extension == ".glb")
-					{
-						// _ensure_root_toasted only serialises the sub-assets, it does not load them.
-						// Also, prefab_binary_serialise is called inside _ensure_root_toasted.
-						if (!p_cache_path.empty() && _ensure_root_toasted(p_mngr, p_id))
-							success = prefab_binary_deserialise(p_cache_path, *payload);
-					}
-					/*else if (false)*/ // TODO: Allow users to create custom prefabs directly in the editor and serialise them to a .tprefab file
-					// success = _decode_prefab_from_disk(prefab_path, payload);
+					// _ensure_root_toasted only serialises the sub-assets, it does not load them.
+					// Also, prefab_binary_serialise is called inside _ensure_root_toasted.
+					if (!p_cache_path.empty() && _ensure_root_toasted(p_mngr, p_id))
+						success = prefab_binary_deserialise(p_cache_path, *payload);
 				}
-
-				if (!success)
-				{
-					delete payload;
-					payload = nullptr;
-				}
-
-				mtx_lock(&p_mngr.jobQueueMtx);
-				p_mngr.completedJobs.emplace_back(CompletedDiskJob{.assetId = p_id, .payload = payload, .type = EAssetType::ePrefab, .success = success});
-				mtx_unlock(&p_mngr.jobQueueMtx);
+				/*else if (false)*/ // TODO: Allow users to create custom prefabs directly in the editor and serialise them to a .tprefab file
+				// success = _decode_prefab_from_disk(prefab_path, payload);
 			}
-		}.detach();
+
+			if (!success)
+			{
+				delete payload;
+				payload = nullptr;
+			}
+
+			mutex_lock(p_mngr.jobQueueMtx);
+			p_mngr.completedJobs.emplace_back(CompletedDiskJob{.assetId = p_id, .payload = payload, .type = EAssetType::ePrefab, .success = success});
+			mutex_unlock(p_mngr.jobQueueMtx);
+		});
 	}
 
 	auto _dispatch_environment_load_job(EditorAssetManager &         p_mngr, AssetID p_id, const EnvironmentImportSettings &p_import_settings,
 										const std::filesystem::path &p_cache_path) -> void
 	{
-		std::thread{
-			[&p_mngr, environment_path = asset_registry_resolve(p_mngr.registry, p_id), p_id, p_import_settings, p_cache_path]()
+		p_mngr.executor->silent_async([&p_mngr, environment_path = asset_registry_resolve(p_mngr.registry, p_id), p_id, p_import_settings, p_cache_path]()
+		{
+			auto payload{new DecodedEnvironmentPayload{}};
+			bool success{false};
+
+			// Check if the environment was previously cached and attempt to deserialise
+			std::error_code error_code{};
+			if (!p_cache_path.empty() && std::filesystem::exists(p_cache_path, error_code))
+				success = environment_binary_deserialise(p_cache_path, *payload);
+
+			// If the environment could not be deserialised or the cache path does not exist, the environment will be serialised and then copied into memory.
+			if (!success)
 			{
-				auto payload{new DecodedEnvironmentPayload{}};
-				bool success{false};
-
-				// Check if the environment was previously cached and attempt to deserialise
-				std::error_code error_code{};
-				if (!p_cache_path.empty() && std::filesystem::exists(p_cache_path, error_code))
-					success = environment_binary_deserialise(p_cache_path, *payload);
-
-				// If the environment could not be deserialised or the cache path does not exist, the environment will be serialised and then copied into memory.
-				if (!success)
+				// For HDR/EXR environment, we decode/preprocess and toast the data to and from disk
+				const std::filesystem::path extension{environment_path.extension()};
+				if (extension == ".hdr" || extension == ".exr") // TODO: Unified extension matching API
 				{
-					// For HDR/EXR environment, we decode/preprocess and toast the data to and from disk
-					const std::filesystem::path extension{environment_path.extension()};
-					if (extension == ".hdr" || extension == ".exr") // TODO: Unified extension matching API
-					{
-						success = _decode_environment_from_disk(p_mngr.desc, environment_path, p_import_settings, payload);
-						if (success && !p_cache_path.empty())
-							success = environment_binary_serialise(p_cache_path, p_id, *payload);
-					}
-					else if (extension == ".tenv")
-					{
-						// TODO: Allow users to create editor authored environment maps by combining 6 images and toast them into a single KTX-based format.
-						TST_PERMA_ASSERT_MSG(false, "Not implemented");
-					}
+					success = _decode_environment_from_disk(p_mngr.desc, environment_path, p_import_settings, payload);
+					if (success && !p_cache_path.empty())
+						success = environment_binary_serialise(p_cache_path, p_id, *payload);
 				}
-
-				if (!success)
+				else if (extension == ".tenv")
 				{
-					TST_FREE(payload->skyboxData);
-					TST_FREE(payload->diffuseIrradianceData);
-					delete payload;
-					payload = nullptr;
+					// TODO: Allow users to create editor authored environment maps by combining 6 images and toast them into a single KTX-based format.
+					TST_PERMA_ASSERT_MSG(false, "Not implemented");
 				}
-
-				mtx_lock(&p_mngr.jobQueueMtx);
-				p_mngr.completedJobs.emplace_back(CompletedDiskJob{.assetId = p_id, .payload = payload, .type = EAssetType::eEnvironment, .success = success});
-				mtx_unlock(&p_mngr.jobQueueMtx);
 			}
-		}.detach();
+
+			if (!success)
+			{
+				TST_FREE(payload->skyboxData);
+				TST_FREE(payload->diffuseIrradianceData);
+				delete payload;
+				payload = nullptr;
+			}
+
+			mutex_lock(p_mngr.jobQueueMtx);
+			p_mngr.completedJobs.emplace_back(CompletedDiskJob{.assetId = p_id, .payload = payload, .type = EAssetType::eEnvironment, .success = success});
+			mutex_unlock(p_mngr.jobQueueMtx);
+		});
 	}
+
+	#define TSTE_RESOLVE_ASSET_HANDLE(__loaded_name, __handle_type)\
+	__handle_type handle{nullptr};\
+	do{\
+	{\
+		std::shared_lock<std::shared_mutex> lock{p_mngr.__loaded_name##Mtx};\
+		auto it{p_mngr.__loaded_name.find(p_job.assetId)};\
+		if (it== p_mngr.__loaded_name.end())\
+		{\
+		return;\
+		}\
+		handle = it->second;\
+	}} while (false)
 
 	auto _process_completed_texture_job(EditorAssetManager &p_mngr, const CompletedDiskJob &p_job) -> void
 	{
-		auto it{p_mngr.loadedTextures.find(p_job.assetId)};
-		if (it == p_mngr.loadedTextures.end())
-			return;
-
-		auto asset{p_mngr.textureAssets.try_get(it->second)};
+		TSTE_RESOLVE_ASSET_HANDLE(loadedTextures, TextureAssetHandle);
+		auto asset{p_mngr.textureAssets.try_get(handle)};
 		if (!asset)
 			return;
 
@@ -1456,7 +1469,11 @@ namespace tste
 			[&]() -> void
 			{
 				TST_LOG_ERROR("Failed to load texture");
-				asset->state = EAssetState::eFailed;
+
+				{
+					ScopedAtomic state{asset->state};
+					state.store(EAssetState::eFailed);
+				}
 				gpu::texture_destroy(p_mngr.desc.gpuCtx, asset->texture); // Destroy the empty texture because it has failed
 				asset->texture = nullptr;
 
@@ -1519,7 +1536,10 @@ namespace tste
 		const uint8 *ktx_data{ktxTexture_GetData(ktxTexture(ktx_texture))};
 		const uint64 ktx_data_size{ktxTexture_GetDataSize(ktxTexture(ktx_texture))};
 
-		asset->state = EAssetState::eUploadingToGPU;
+		{
+			ScopedAtomic state{asset->state};
+			state.store(EAssetState::eUploadingToGPU);
+		}
 		gpu::upload_data_to_textures(p_mngr.desc.uploadCtx, asset->texture,
 									 gpu::TextureUploadDesc{.data = ktx_data, .size = ktx_data_size, .uploadRegions = copy_regions}, asset->stateTracker);
 
@@ -1528,18 +1548,18 @@ namespace tste
 
 	auto _process_completed_material_job(EditorAssetManager &p_mngr, const CompletedDiskJob &p_job) -> void
 	{
-		auto it{p_mngr.loadedMaterials.find(p_job.assetId)};
-		if (it == p_mngr.loadedMaterials.end())
-			return;
-
-		auto asset{p_mngr.materialAssets.try_get(it->second)};
+		TSTE_RESOLVE_ASSET_HANDLE(loadedMaterials, MaterialAssetHandle);
+		auto asset{p_mngr.materialAssets.try_get(handle)};
 		if (!asset)
 			return;
 
 		auto payload{static_cast<DecodedMaterialPayload *>(p_job.payload)};
 		if (!p_job.success || !payload)
 		{
-			asset->state = EAssetState::eFailed;
+			{
+				ScopedAtomic state{asset->state};
+				state.store(EAssetState::eFailed);
+			}
 			TST_LOG_ERROR("Failed to load material");
 			return;
 		}
@@ -1584,23 +1604,28 @@ namespace tste
 		}
 		// rnd::material_set_albedo_colour(material_mngr, asset->material, {1.0f, 0.0f, 1.0f, 1.0f});
 		rnd::material_mark_dirty(material_mngr, asset->material);
-		asset->state = EAssetState::eReady;
+
+		{
+			ScopedAtomic state{asset->state};
+			state.store(EAssetState::eReady);
+		}
 	}
 
 	auto _process_completed_static_mesh_job(EditorAssetManager &p_mngr, const CompletedDiskJob &p_job) -> void
 	{
-		auto it{p_mngr.loadedStaticMeshes.find(p_job.assetId)};
-		if (it == p_mngr.loadedStaticMeshes.end())
-			return;
-
-		auto asset{p_mngr.staticMeshAssets.try_get(it->second)};
+		TSTE_RESOLVE_ASSET_HANDLE(loadedStaticMeshes, StaticMeshAssetHandle);
+		auto asset{p_mngr.staticMeshAssets.try_get(handle)};
 		if (!asset)
 			return;
 
 		auto payload{static_cast<DecodedStaticMeshPayload *>(p_job.payload)};
 		if (!p_job.success || !payload)
 		{
-			asset->state = EAssetState::eFailed;
+			{
+				ScopedAtomic state{asset->state};
+				state.store(EAssetState::eFailed);
+			}
+
 			gpu::state_tracker_free(p_mngr.desc.uploadCtx, asset->stateTracker);
 			asset->stateTracker = nullptr;
 
@@ -1638,12 +1663,8 @@ namespace tste
 
 	auto _process_completed_prefab_job(EditorAssetManager &p_mngr, const CompletedDiskJob &p_job) -> void
 	{
-		auto it{p_mngr.loadedPrefabs.find(p_job.assetId)};
-
-		if (it == p_mngr.loadedPrefabs.end())
-			return;
-
-		auto asset{p_mngr.prefabAssets.try_get(it->second)};
+		TSTE_RESOLVE_ASSET_HANDLE(loadedPrefabs, PrefabAssetHandle);
+		auto asset{p_mngr.prefabAssets.try_get(handle)};
 		if (!asset)
 			return;
 
@@ -1656,18 +1677,16 @@ namespace tste
 		}
 
 		asset->nodes = payload->nodes;
-
-		asset->state = EAssetState::eReady;
+		{
+			ScopedAtomic state{asset->state};
+			state.store(EAssetState::eReady);
+		}
 	}
 
 	auto _process_completed_environment_job(EditorAssetManager &p_mngr, const CompletedDiskJob &p_job) -> void
 	{
-		auto it{p_mngr.loadedEnvironments.find(p_job.assetId)};
-
-		if (it == p_mngr.loadedEnvironments.end())
-			return;
-
-		auto asset{p_mngr.environmentAssets.try_get(it->second)};
+		TSTE_RESOLVE_ASSET_HANDLE(loadedEnvironments, EnvironmentAssetHandle);
+		auto asset{p_mngr.environmentAssets.try_get(handle)};
 		if (!asset)
 			return;
 
@@ -1677,7 +1696,11 @@ namespace tste
 			[&]() -> void
 			{
 				TST_LOG_ERROR("Failed to load environment");
-				asset->state = EAssetState::eFailed;
+
+				{
+					ScopedAtomic state{asset->state};
+					state.store(EAssetState::eFailed);
+				}
 
 				gpu::texture_destroy_n(p_mngr.desc.gpuCtx, asset->textures); // Destroy the empty textures because they have failed
 				asset->textures.fill(nullptr);
@@ -1804,7 +1827,10 @@ namespace tste
 		gpu::resource_descriptor_heap_write_textures(p_mngr.desc.gpuCtx, p_mngr.desc.resourceHeap, asset->shaderReadHeapSlots, asset->textures, false,
 													 gpu::c_allMipLevels);
 
-		asset->state = EAssetState::eUploadingToGPU;
+		{
+			ScopedAtomic state{asset->state};
+			state.store(EAssetState::eUploadingToGPU);
+		}
 		gpu::upload_data_to_textures(p_mngr.desc.uploadCtx, asset->textures, {
 										 gpu::TextureUploadDesc{.data = skybox_ktx_data, .size = skybox_ktx_data_size, .uploadRegions = skybox_copy_regions},
 										 gpu::TextureUploadDesc{
@@ -1893,7 +1919,7 @@ namespace tste
 		{
 			const auto mngr{static_cast<EditorAssetManager *>(p_user_data)};
 
-			TST_ASSERT_MSG(p_data->refCount == 0u, "You forgot to call texture_asset_release on one of your textures");
+			TST_ASSERT_MSG(ScopedAtomic{p_data->refCount}.load() == 0u, "You forgot to call texture_asset_release on one of your textures");
 
 			gpu::resource_descriptor_heap_free_texture_slot(mngr->desc.gpuCtx, mngr->desc.resourceHeap, p_data->shaderReadHeapSlot);
 			gpu::texture_destroy(mngr->desc.gpuCtx, p_data->texture);
@@ -1904,7 +1930,7 @@ namespace tste
 		{
 			const auto mngr{static_cast<EditorAssetManager *>(p_user_data)};
 
-			TST_ASSERT_MSG(p_data->refCount == 0u, "You forgot to call material_asset_release on one of your materials");
+			TST_ASSERT_MSG(ScopedAtomic{p_data->refCount}.load() == 0u, "You forgot to call material_asset_release on one of your materials");
 
 			rnd::material_destroy(mngr->desc.materialMngr, p_data->material);
 
@@ -1921,7 +1947,7 @@ namespace tste
 		{
 			const auto mngr{static_cast<EditorAssetManager *>(p_user_data)};
 
-			TST_ASSERT_MSG(p_data->refCount == 0u, "You forgot to call static_mesh_asset_release on one of your static meshes");
+			TST_ASSERT_MSG(ScopedAtomic{p_data->refCount}.load() == 0u, "You forgot to call static_mesh_asset_release on one of your static meshes");
 
 			rnd::static_mesh_destroy(mngr->desc.meshMngr, p_data->staticMesh);
 
@@ -1935,9 +1961,12 @@ namespace tste
 			material_table_destroy(*mngr->desc.materialTblMngr, p_data->defaultMaterialTable);
 		});
 
-		mtx_init(&p_out_mngr.jobQueueMtx, mtx_plain);
-		mtx_init(&p_out_mngr.toastMtx, mtx_plain);
-		cnd_init(&p_out_mngr.toastCnd);
+		p_out_mngr.executor = std::make_unique<tf::Executor>(std::thread::hardware_concurrency() - 1u);
+
+		mutex_create(p_out_mngr.jobQueueMtx);
+		mutex_create(p_out_mngr.toastMtx);
+
+		condition_variable_create(p_out_mngr.toastCnd);
 
 		constexpr Array<uint32, 4u> c_error_texture_pixel_data{0xFFFF00FFu, 0xFFFF00FFu, 0x00000000u, 0x00000000u};
 		p_out_mngr.builtinAssets.errorTexture = texture_asset_create_from_memory(p_out_mngr, c_errorTextureId, {2u, 2u}, gpu::EFormat::eR8G8B8A8Srgb,
@@ -1964,6 +1993,9 @@ namespace tste
 
 	auto asset_mngr_destroy(EditorAssetManager &p_mngr) -> void
 	{
+		p_mngr.executor->wait_for_all();
+		p_mngr.executor.reset();
+
 		for (const auto &job: p_mngr.completedJobs)
 			_destroy_job_payload(job);
 
@@ -1990,9 +2022,9 @@ namespace tste
 		p_mngr.loadedMaterials.clear();
 		p_mngr.loadedTextures.clear();
 
-		cnd_destroy(&p_mngr.toastCnd);
-		mtx_destroy(&p_mngr.toastMtx);
-		mtx_destroy(&p_mngr.jobQueueMtx);
+		condition_variable_destroy(p_mngr.toastCnd);
+		mutex_destroy(p_mngr.toastMtx);
+		mutex_destroy(p_mngr.jobQueueMtx);
 
 		asset_registry_destroy(p_mngr.registry);
 	}
@@ -2001,96 +2033,134 @@ namespace tste
 	{
 		Vector<CompletedDiskJob> completed_jobs;
 
-		mtx_lock(&p_mngr.jobQueueMtx);
+		mutex_lock(p_mngr.jobQueueMtx);
 		completed_jobs.swap(p_mngr.completedJobs);
-		mtx_unlock(&p_mngr.jobQueueMtx);
+		mutex_unlock(p_mngr.jobQueueMtx);
 
+		tf::Taskflow taskflow{};
+
+		tf::Task process_completed_jobs{};
 		if (!completed_jobs.empty())
 		{
-			std::for_each(std::execution::unseq, completed_jobs.begin(), completed_jobs.end(), [&p_mngr](const CompletedDiskJob &p_job) -> void
+			process_completed_jobs = taskflow.for_each_index(0u, static_cast<uint32>(completed_jobs.size()), 1u, [&](uint32 p_index) -> void
 			{
-				switch (p_job.type)
+				const CompletedDiskJob &job{completed_jobs[p_index]};
+				switch (job.type)
 				{
 					case EAssetType::eTexture:
 					{
-						_process_completed_texture_job(p_mngr, p_job);
+						_process_completed_texture_job(p_mngr, job);
 						break;
 					}
 					case EAssetType::eMaterial:
 					{
-						_process_completed_material_job(p_mngr, p_job);
+						_process_completed_material_job(p_mngr, job);
 						break;
 					}
 					case EAssetType::eStaticMesh:
 					{
-						_process_completed_static_mesh_job(p_mngr, p_job);
+						_process_completed_static_mesh_job(p_mngr, job);
 						break;
 					}
 					case EAssetType::ePrefab:
 					{
-						_process_completed_prefab_job(p_mngr, p_job);
+						_process_completed_prefab_job(p_mngr, job);
 						break;
 					}
 					case EAssetType::eEnvironment:
 					{
-						_process_completed_environment_job(p_mngr, p_job);
+						_process_completed_environment_job(p_mngr, job);
 						break;
 					}
 					default: break;
 				}
 
-				_destroy_job_payload(p_job);
+				_destroy_job_payload(job);
 			});
 		}
 
 		// Remove all unused assets
-		#define TSTE_REMOVE_UNUSED(__name, __name_upper, __name_plural_upper)\
+		#define TSTE_REMOVE_UNUSED(__name, __name_upper, __name_plural_upper){\
+		std::unique_lock<std::shared_mutex> _lock{p_mngr.loaded##__name_plural_upper##Mtx};\
 		for (auto __name##_it{p_mngr.loaded##__name_plural_upper.begin()}; __name##_it != p_mngr.loaded##__name_plural_upper.end();)\
 		{\
 		const __name_upper##Asset &asset{p_mngr.__name##Assets[__name##_it->second]};\
-		if (asset.refCount == 0u && asset.state != EAssetState::eLoading && asset.state != EAssetState::eUploadingToGPU)\
+		if (ScopedAtomic{asset.refCount}.load() == 0u && asset.state != EAssetState::eLoading && asset.state != EAssetState::eUploadingToGPU)\
 		{\
 		p_mngr.pendingDestroys.emplace_back(PendingDestroy{p_mngr.frameCounter, static_cast<uint64>(__name##_it->second), EAssetType::e##__name_upper});\
 		__name##_it = p_mngr.loaded##__name_plural_upper.erase(__name##_it);\
 		}\
 		else\
 		++__name##_it;\
-		}
+		}}
 
-		TSTE_REMOVE_UNUSED(texture, Texture, Textures);
-		TSTE_REMOVE_UNUSED(material, Material, Materials);
-		TSTE_REMOVE_UNUSED(staticMesh, StaticMesh, StaticMeshes);
-		TSTE_REMOVE_UNUSED(prefab, Prefab, Prefabs);
-		TSTE_REMOVE_UNUSED(environment, Environment, Environments);
+		tf::Task remove_textures{taskflow.emplace([&]() -> void { TSTE_REMOVE_UNUSED(texture, Texture, Textures); })};
+		tf::Task remove_materials{taskflow.emplace([&]() -> void { TSTE_REMOVE_UNUSED(material, Material, Materials); })};
+		tf::Task remove_static_meshes{taskflow.emplace([&]() -> void { TSTE_REMOVE_UNUSED(staticMesh, StaticMesh, StaticMeshes); })};
+		tf::Task remove_prefabs{taskflow.emplace([&]() -> void { TSTE_REMOVE_UNUSED(prefab, Prefab, Prefabs); })};
+		tf::Task remove_environments{taskflow.emplace([&]() -> void { TSTE_REMOVE_UNUSED(environment, Environment, Environments); })};
 
-		for (auto it{p_mngr.pendingDestroys.begin()}; it != p_mngr.pendingDestroys.end();)
-		{
-			if (p_mngr.frameCounter - it->frame >= c_maxFramesInFlight)
+		tf::Task destroy_pending_deletions{
+			taskflow.emplace([&]() -> void
 			{
-				_destroy_pending_asset(p_mngr, *it);
-				it = p_mngr.pendingDestroys.erase(it);
-			}
-			else
-				++it;
+				for (auto it{p_mngr.pendingDestroys.begin()}; it != p_mngr.pendingDestroys.end();)
+				{
+					if (p_mngr.frameCounter - it->frame >= c_maxFramesInFlight)
+					{
+						_destroy_pending_asset(p_mngr, *it);
+						it = p_mngr.pendingDestroys.erase(it);
+					}
+					else
+						++it;
+				}
+			})
+		};
+
+		destroy_pending_deletions.succeed(remove_textures, remove_materials, remove_static_meshes, remove_prefabs, remove_environments);
+
+		{
+			TSTE_PROFILE_SCP_N("Run job processing");
+			p_mngr.executor->run(taskflow).wait();
 		}
+
+		#undef TSTE_REMOVE_UNUSED
 
 		++p_mngr.frameCounter;
 	}
 
+	#define TSTE_FIND_EXISTING_ASSET(__loaded_name, __assets_name)\
+		std::unique_lock<std::shared_mutex> _lock{p_mngr.__loaded_name##Mtx};\
+		if (const auto it{p_mngr.__loaded_name.find(p_id)}; it != p_mngr.__loaded_name.end())\
+		{\
+		if (const auto asset{p_mngr.__assets_name.try_get(it->second)})\
+		{\
+		ScopedAtomic ref_count{asset->refCount};\
+		++ref_count;\
+		return it->second;\
+		}\
+		}
+
+	#define TSTE_ASSET_ACQUIRE(__assets_name, __asset_type)\
+		__asset_type *asset{p_mngr.__assets_name.try_get(p_handle)};\
+		if (!asset) return;\
+		ScopedAtomic ref_count{asset->refCount};\
+		++ref_count;
+
+	#define TSTE_ASSET_RELEASE(__assets_name, __asset_type)\
+		__asset_type *asset{p_mngr.__assets_name.try_get(p_handle)};\
+		if (!asset) return;\
+		ScopedAtomic ref_count{asset->refCount};\
+		TST_ASSERT_MSG(ref_count.load() > 0u, "Ref count for {} is 0", #__asset_type);\
+		--ref_count
+
 	auto texture_asset_acquire(EditorAssetManager &p_mngr, TextureAssetHandle p_handle) -> void
 	{
-		TextureAsset &asset{p_mngr.textureAssets[p_handle]};
-		++asset.refCount;
+		TSTE_ASSET_ACQUIRE(textureAssets, TextureAsset);
 	}
 
 	auto texture_asset_release(EditorAssetManager &p_mngr, TextureAssetHandle p_handle) -> void
 	{
-		TextureAsset *asset{p_mngr.textureAssets.try_get(p_handle)};
-		if (!asset)
-			return;
-
-		TST_ASSERT_MSG(asset->refCount > 0u, "Ref count is 0");
-		--asset->refCount;
+		TSTE_ASSET_RELEASE(textureAssets, TextureAsset);
 	}
 
 	auto texture_asset_load(EditorAssetManager &p_mngr, AssetID p_id) -> TextureAssetHandle
@@ -2098,14 +2168,7 @@ namespace tste
 		if (p_id == c_invalidAssetId)
 			return nullptr;
 
-		if (const auto it{p_mngr.loadedTextures.find(p_id)}; it != p_mngr.loadedTextures.end())
-		{
-			if (const auto asset{p_mngr.textureAssets.try_get(it->second)})
-			{
-				++asset->refCount;
-				return it->second;
-			}
-		}
+		TSTE_FIND_EXISTING_ASSET(loadedTextures, textureAssets);
 
 		const AssetMetadata *metadata{asset_registry_try_get(p_mngr.registry, p_id)};
 		TST_LOG_TRACE("Attempting to load texture: {}", metadata->path.string());
@@ -2140,13 +2203,19 @@ namespace tste
 			if (!asset)
 				return;
 
-			asset->state        = EAssetState::eReady;
+			{
+				ScopedAtomic state{asset->state};
+				state.store(EAssetState::eReady);
+			}
 			asset->stateTracker = nullptr;
 
 			TST_LOG_INFO("Texture is ready: {}", asset->id);
 		});
 
-		p_mngr.loadedTextures[p_id] = out_handle;
+		{
+			// std::unique_lock<std::shared_mutex> lock{p_mngr.loadedTexturesMtx};
+			p_mngr.loadedTextures[p_id] = out_handle;
+		}
 
 		const std::filesystem::path cache_path{
 			!p_mngr.desc.cacheDirectory.empty() ? ddc_resolve_path(p_mngr.desc.cacheDirectory, ddc_hash_metadata(*metadata)) : std::filesystem::path{}
@@ -2171,13 +2240,18 @@ namespace tste
 		if (std::filesystem::exists(texture_path, error_code))
 			metadata->metaWriteTime = std::filesystem::last_write_time(metadata_path, error_code).time_since_epoch().count();
 
-		const auto loaded_it{p_mngr.loadedTextures.find(p_id)};
-		if (loaded_it == p_mngr.loadedTextures.end())
-			return false;
+		TextureAssetHandle texture_handle{nullptr};
 
-		const TextureAssetHandle texture_handle{loaded_it->second};
-		TextureAsset *           asset{p_mngr.textureAssets.try_get(texture_handle)};
-		if (!asset || asset->state == EAssetState::eLoading) // You cannot "reimport" an asset that is still importing
+		{
+			std::shared_lock<std::shared_mutex> lock{p_mngr.loadedTexturesMtx};
+			const auto                          loaded_it{p_mngr.loadedTextures.find(p_id)};
+			if (loaded_it == p_mngr.loadedTextures.end())
+				return false;
+			texture_handle = loaded_it->second;
+		}
+
+		TextureAsset *asset{p_mngr.textureAssets.try_get(texture_handle)};
+		if (!asset || std::atomic_ref<EAssetState>{asset->state}.load() == EAssetState::eLoading) // You cannot "reimport" an asset that is still importing
 			return false;
 
 		gpu::GPUContext *                       gpu_ctx{p_mngr.desc.gpuCtx};
@@ -2191,35 +2265,45 @@ namespace tste
 		asset->texture            = gpu::texture_register_null(gpu_ctx);
 		asset->shaderReadHeapSlot = gpu::resource_descriptor_heap_alloc_texture_slot(gpu_ctx, resource_heap);
 		asset->stateTracker       = gpu::state_tracker_register(upload_ctx, 1u);
-		asset->state              = EAssetState::eLoading;
+
+		{
+			ScopedAtomic state{asset->state};
+			state.store(EAssetState::eLoading);
+		}
 
 		gpu::state_tracker_register_ready_callback(p_mngr.desc.uploadCtx, asset->stateTracker, [&p_mngr, texture_handle]() -> void
 		{
 			if (const auto texture{p_mngr.textureAssets.try_get(texture_handle)})
 			{
-				texture->state        = EAssetState::eReady;
+				{
+					ScopedAtomic state{texture->state};
+					state.store(EAssetState::eReady);
+				}
 				texture->stateTracker = nullptr;
 			}
 		});
 
 		// Find all the materials referencing this texture and update them with the new gpu handles
-		auto loaded_materials{p_mngr.loadedMaterials | std::views::values};
-		p_mngr.materialAssets.for_each(loaded_materials, [&p_mngr, &asset, texture_handle](MaterialAsset &p_mat, uint64 p_idx) -> void
 		{
-			for (uint8 i{0u}; i < TST_ENUM_VAL(rnd::EMaterialTextureType::eMax); ++i)
+			std::shared_lock<std::shared_mutex> lock{p_mngr.loadedMaterialsMtx};
+			auto                                loaded_materials{p_mngr.loadedMaterials | std::views::values};
+			p_mngr.materialAssets.for_each(loaded_materials, [&p_mngr, &asset, texture_handle](MaterialAsset &p_mat, uint64 p_idx) -> void
 			{
-				const auto texture_type{static_cast<rnd::EMaterialTextureType>(i)};
-
-				if (p_mat.textureDeps[texture_type] == texture_handle)
+				for (uint8 i{0u}; i < TST_ENUM_VAL(rnd::EMaterialTextureType::eMax); ++i)
 				{
-					rnd::material_set_texture(p_mngr.desc.materialMngr, p_mat.material, texture_type, rnd::MaterialTexture{
-												  .texture = asset->texture,
-												  .stateTracker = asset->stateTracker,
-												  .shaderReadHeapSlot = asset->shaderReadHeapSlot
-											  });
+					const auto texture_type{static_cast<rnd::EMaterialTextureType>(i)};
+
+					if (p_mat.textureDeps[texture_type] == texture_handle)
+					{
+						rnd::material_set_texture(p_mngr.desc.materialMngr, p_mat.material, texture_type, rnd::MaterialTexture{
+													  .texture = asset->texture,
+													  .stateTracker = asset->stateTracker,
+													  .shaderReadHeapSlot = asset->shaderReadHeapSlot
+												  });
+					}
 				}
-			}
-		});
+			});
+		}
 
 		const TextureImportSettings &import_settings{
 			std::holds_alternative<TextureImportSettings>(metadata->importSettings) ? std::get<TextureImportSettings>(metadata->importSettings) : TextureImportSettings{}
@@ -2264,13 +2348,18 @@ namespace tste
 			const auto asset{p_mngr.textureAssets.try_get(out_handle)};
 			if (!asset)
 				return;
-
-			asset->state        = EAssetState::eReady;
+			{
+				ScopedAtomic state{asset->state};
+				state.store(EAssetState::eReady);
+			}
 			asset->stateTracker = nullptr;
 		});
 
 		if (p_id != c_invalidAssetId)
+		{
+			std::unique_lock<std::shared_mutex> lock{p_mngr.loadedTexturesMtx};
 			p_mngr.loadedTextures[p_id] = out_handle;
+		}
 
 		gpu::TextureDesc texture_desc{};
 		texture_desc.mipCount    = 1u;
@@ -2300,18 +2389,12 @@ namespace tste
 
 	auto material_asset_acquire(EditorAssetManager &p_mngr, MaterialAssetHandle p_handle) -> void
 	{
-		MaterialAsset &asset{p_mngr.materialAssets[p_handle]};
-		++asset.refCount;
+		TSTE_ASSET_ACQUIRE(materialAssets, MaterialAsset);
 	}
 
 	auto material_asset_release(EditorAssetManager &p_mngr, MaterialAssetHandle p_handle) -> void
 	{
-		MaterialAsset *asset{p_mngr.materialAssets.try_get(p_handle)};
-		if (!asset)
-			return;
-
-		TST_ASSERT_MSG(asset->refCount > 0u, "Ref count is 0");
-		--asset->refCount;
+		TSTE_ASSET_RELEASE(materialAssets, MaterialAsset);
 	}
 
 	auto material_asset_load(EditorAssetManager &p_mngr, AssetID p_id) -> MaterialAssetHandle
@@ -2319,14 +2402,8 @@ namespace tste
 		if (p_id == c_invalidAssetId)
 			return nullptr;
 
-		if (const auto it{p_mngr.loadedMaterials.find(p_id)}; it != p_mngr.loadedMaterials.end())
-		{
-			if (const auto asset{p_mngr.materialAssets.try_get(it->second)})
-			{
-				++asset->refCount;
-				return it->second;
-			}
-		}
+		TSTE_FIND_EXISTING_ASSET(loadedMaterials, materialAssets);
+
 		const AssetMetadata *metadata{asset_registry_try_get(p_mngr.registry, p_id)};
 		if (!metadata)
 			return nullptr;
@@ -2345,7 +2422,10 @@ namespace tste
 
 		const MaterialAssetHandle out_handle{p_mngr.materialAssets.emplace(material_asset)};
 
-		p_mngr.loadedMaterials[p_id] = out_handle;
+		{
+			// std::unique_lock<std::shared_mutex> lock{p_mngr.loadedMaterialsMtx};
+			p_mngr.loadedMaterials[p_id] = out_handle;
+		}
 
 		const std::filesystem::path cache_path{
 			!p_mngr.desc.cacheDirectory.empty() ? ddc_resolve_path(p_mngr.desc.cacheDirectory, ddc_hash_metadata(*metadata)) : std::filesystem::path{}
@@ -2458,25 +2538,22 @@ namespace tste
 		const MaterialAssetHandle out_handle{p_mngr.materialAssets.emplace(material_asset)};
 
 		if (p_id != c_invalidAssetId)
+		{
+			std::unique_lock<std::shared_mutex> lock{p_mngr.loadedMaterialsMtx};
 			p_mngr.loadedMaterials[p_id] = out_handle;
+		}
 
 		return out_handle;
 	}
 
 	auto static_mesh_asset_acquire(EditorAssetManager &p_mngr, StaticMeshAssetHandle p_handle) -> void
 	{
-		StaticMeshAsset &asset{p_mngr.staticMeshAssets[p_handle]};
-		++asset.refCount;
+		TSTE_ASSET_ACQUIRE(staticMeshAssets, StaticMeshAsset);
 	}
 
 	auto static_mesh_asset_release(EditorAssetManager &p_mngr, StaticMeshAssetHandle p_handle) -> void
 	{
-		StaticMeshAsset *asset{p_mngr.staticMeshAssets.try_get(p_handle)};
-		if (!asset)
-			return;
-
-		TST_ASSERT_MSG(asset->refCount > 0u, "Ref count is 0");
-		--asset->refCount;
+		TSTE_ASSET_RELEASE(staticMeshAssets, StaticMeshAsset);
 	}
 
 	auto static_mesh_asset_get(EditorAssetManager &p_mngr, StaticMeshAssetHandle p_handle) -> StaticMeshAsset *
@@ -2495,7 +2572,8 @@ namespace tste
 		if (!asset)
 			return EAssetState::eFailed;
 
-		return asset->state;
+		ScopedAtomic state{asset->state};
+		return state.load();
 	}
 
 	auto static_mesh_asset_get_rnd_mesh(EditorAssetManager &p_mngr, StaticMeshAssetHandle p_handle) -> rnd::StaticMeshHandle
@@ -2512,14 +2590,8 @@ namespace tste
 		if (p_id == c_invalidAssetId)
 			return nullptr;
 
-		if (const auto it{p_mngr.loadedStaticMeshes.find(p_id)}; it != p_mngr.loadedStaticMeshes.end())
-		{
-			if (const auto asset{p_mngr.staticMeshAssets.try_get(it->second)})
-			{
-				++asset->refCount;
-				return it->second;
-			}
-		}
+		TSTE_FIND_EXISTING_ASSET(loadedStaticMeshes, staticMeshAssets);
+
 		const AssetMetadata *metadata{asset_registry_try_get(p_mngr.registry, p_id)};
 		if (!metadata)
 			return nullptr;
@@ -2548,11 +2620,17 @@ namespace tste
 			if (!asset)
 				return;
 
-			asset->state        = EAssetState::eReady;
+			{
+				ScopedAtomic state{asset->state};
+				state.store(EAssetState::eReady);
+			}
 			asset->stateTracker = nullptr;
 		});
 
-		p_mngr.loadedStaticMeshes[p_id] = out_handle;
+		{
+			// std::unique_lock<std::shared_mutex> lock{p_mngr.loadedStaticMeshesMtx};
+			p_mngr.loadedStaticMeshes[p_id] = out_handle;
+		}
 
 		const std::filesystem::path cache_path{
 			!p_mngr.desc.cacheDirectory.empty() ? ddc_resolve_path(p_mngr.desc.cacheDirectory, ddc_hash_metadata(*metadata)) : std::filesystem::path{}
@@ -2565,18 +2643,12 @@ namespace tste
 
 	auto prefab_asset_acquire(EditorAssetManager &p_mngr, PrefabAssetHandle p_handle) -> void
 	{
-		PrefabAsset &asset{p_mngr.prefabAssets[p_handle]};
-		++asset.refCount;
+		TSTE_ASSET_ACQUIRE(prefabAssets, PrefabAsset);
 	}
 
 	auto prefab_asset_release(EditorAssetManager &p_mngr, PrefabAssetHandle p_handle) -> void
 	{
-		PrefabAsset *asset{p_mngr.prefabAssets.try_get(p_handle)};
-		if (!asset)
-			return;
-
-		TST_ASSERT_MSG(asset->refCount > 0u, "Ref count is 0");
-		--asset->refCount;
+		TSTE_ASSET_RELEASE(prefabAssets, PrefabAsset);
 	}
 
 	auto prefab_asset_load(EditorAssetManager &p_mngr, AssetID p_id) -> PrefabAssetHandle
@@ -2584,14 +2656,8 @@ namespace tste
 		if (p_id == c_invalidAssetId)
 			return nullptr;
 
-		if (const auto it{p_mngr.loadedPrefabs.find(p_id)}; it != p_mngr.loadedPrefabs.end())
-		{
-			if (const auto asset{p_mngr.prefabAssets.try_get(it->second)})
-			{
-				++asset->refCount;
-				return it->second;
-			}
-		}
+		TSTE_FIND_EXISTING_ASSET(loadedPrefabs, prefabAssets);
+
 		const AssetMetadata *metadata{asset_registry_try_get(p_mngr.registry, p_id)};
 		if (!metadata)
 			return nullptr;
@@ -2600,7 +2666,10 @@ namespace tste
 
 		const PrefabAssetHandle out_handle{p_mngr.prefabAssets.emplace(PrefabAsset{.id = p_id, .refCount = 1u, .state = EAssetState::eLoading})};
 
-		p_mngr.loadedPrefabs[p_id] = out_handle;
+		{
+			// std::unique_lock<std::shared_mutex> lock{p_mngr.loadedPrefabsMtx};
+			p_mngr.loadedPrefabs[p_id] = out_handle;
+		}
 
 		const std::filesystem::path cache_path{
 			!p_mngr.desc.cacheDirectory.empty() ? ddc_resolve_path(p_mngr.desc.cacheDirectory, ddc_hash_metadata(*metadata)) : std::filesystem::path{}
@@ -2634,18 +2703,12 @@ namespace tste
 
 	auto environment_asset_acquire(EditorAssetManager &p_mngr, EnvironmentAssetHandle p_handle) -> void
 	{
-		EnvironmentAsset &asset{p_mngr.environmentAssets[p_handle]};
-		++asset.refCount;
+		TSTE_ASSET_ACQUIRE(environmentAssets, EnvironmentAsset);
 	}
 
 	auto environment_asset_release(EditorAssetManager &p_mngr, EnvironmentAssetHandle p_handle) -> void
 	{
-		EnvironmentAsset *asset{p_mngr.environmentAssets.try_get(p_handle)};
-		if (!asset)
-			return;
-
-		TST_ASSERT_MSG(asset->refCount > 0u, "Ref count is 0");
-		--asset->refCount;
+		TSTE_ASSET_RELEASE(environmentAssets, EnvironmentAsset);
 	}
 
 	auto environment_asset_load(EditorAssetManager &p_mngr, AssetID p_id) -> EnvironmentAssetHandle
@@ -2653,14 +2716,7 @@ namespace tste
 		if (p_id == c_invalidAssetId)
 			return nullptr;
 
-		if (const auto it{p_mngr.loadedEnvironments.find(p_id)}; it != p_mngr.loadedEnvironments.end())
-		{
-			if (const auto asset{p_mngr.environmentAssets.try_get(it->second)})
-			{
-				++asset->refCount;
-				return it->second;
-			}
-		}
+		TSTE_FIND_EXISTING_ASSET(loadedEnvironments, environmentAssets);
 
 		const AssetMetadata *metadata{asset_registry_try_get(p_mngr.registry, p_id)};
 		if (!metadata)
@@ -2689,11 +2745,17 @@ namespace tste
 			if (!asset)
 				return;
 
-			asset->state        = EAssetState::eReady;
+			{
+				ScopedAtomic state{asset->state};
+				state.store(EAssetState::eReady);
+			}
 			asset->stateTracker = nullptr;
 		});
 
-		p_mngr.loadedEnvironments[p_id] = out_handle;
+		{
+			// std::unique_lock<std::shared_mutex> lock{p_mngr.loadedEnvironmentsMtx};
+			p_mngr.loadedEnvironments[p_id] = out_handle;
+		}
 
 		const std::filesystem::path cache_path{
 			!p_mngr.desc.cacheDirectory.empty() ? ddc_resolve_path(p_mngr.desc.cacheDirectory, ddc_hash_metadata(*metadata)) : std::filesystem::path{}
@@ -2732,12 +2794,18 @@ namespace tste
 			if (!asset)
 				return;
 
-			asset->state        = EAssetState::eReady;
+			{
+				ScopedAtomic state{asset->state};
+				state.store(EAssetState::eReady);
+			}
 			asset->stateTracker = nullptr;
 		});
 
 		if (p_id != c_invalidAssetId)
+		{
+			std::unique_lock<std::shared_mutex> lock{p_mngr.loadedEnvironmentsMtx};
 			p_mngr.loadedEnvironments[p_id] = out_handle;
+		}
 
 		TST_EARRAY(gpu::TextureDesc, EEnvironmentMapType) texture_descs;
 		texture_descs[EEnvironmentMapType::eSkybox] = {

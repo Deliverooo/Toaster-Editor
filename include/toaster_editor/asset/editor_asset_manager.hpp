@@ -11,6 +11,10 @@
 #include "asset_registry.hpp"
 #include "ddc.hpp"
 
+#include <shared_mutex>
+
+#include <taskflow/taskflow.hpp>
+
 namespace tste
 {
 	struct Samplers;
@@ -61,8 +65,7 @@ namespace tste
 	struct EditorAssetManager
 	{
 		EditorAssetManagerDesc desc;
-
-		AssetRegistry registry;
+		AssetRegistry          registry;
 
 		FixedPool<TextureAsset>     textureAssets;
 		FixedPool<MaterialAsset>    materialAssets;
@@ -70,20 +73,27 @@ namespace tste
 		FixedPool<PrefabAsset>      prefabAssets;
 		FixedPool<EnvironmentAsset> environmentAssets;
 
-		UnorderedMap<AssetID, TextureAssetHandle>     loadedTextures;
-		UnorderedMap<AssetID, MaterialAssetHandle>    loadedMaterials;
-		UnorderedMap<AssetID, StaticMeshAssetHandle>  loadedStaticMeshes;
-		UnorderedMap<AssetID, PrefabAssetHandle>      loadedPrefabs;
-		UnorderedMap<AssetID, EnvironmentAssetHandle> loadedEnvironments;
+		#define TSTE_REGISTER_ASSET_ID_TO_HANDLE_MAP(__handle_type, __name) UnorderedMap<AssetID, __handle_type> __name; std::shared_mutex __name##Mtx
+
+		TSTE_REGISTER_ASSET_ID_TO_HANDLE_MAP(TextureAssetHandle, loadedTextures);
+		TSTE_REGISTER_ASSET_ID_TO_HANDLE_MAP(MaterialAssetHandle, loadedMaterials);
+		TSTE_REGISTER_ASSET_ID_TO_HANDLE_MAP(StaticMeshAssetHandle, loadedStaticMeshes);
+		TSTE_REGISTER_ASSET_ID_TO_HANDLE_MAP(PrefabAssetHandle, loadedPrefabs);
+		TSTE_REGISTER_ASSET_ID_TO_HANDLE_MAP(EnvironmentAssetHandle, loadedEnvironments);
+
+		#undef TSTE_REGISTER_ASSET_ID_TO_HANDLE_MAP
+
+		// Probably the only unique_ptr in this entire project...
+		std::unique_ptr<tf::Executor> executor;
 
 		Vector<PendingDestroy> pendingDestroys;
 		uint64                 frameCounter{0ull};
 
-		mtx_t                    jobQueueMtx;
+		Mutex                    jobQueueMtx;
 		Vector<CompletedDiskJob> completedJobs;
 
-		mtx_t                 toastMtx;
-		cnd_t                 toastCnd;
+		Mutex                 toastMtx;
+		ConditionVariable     toastCnd;
 		UnorderedSet<AssetID> activeToastings;
 
 		BuiltinAssets builtinAssets;

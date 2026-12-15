@@ -1,9 +1,10 @@
 #pragma once
 
 #include <random>
+#include <toast_lib/atomic.hpp>
+#include <toast_lib/string.hpp>
 #include <toast_render/material.hpp>
 #include <toast_render/mesh.hpp>
-#include <toast_lib/string.hpp>
 
 #include "toaster_editor/material_table.hpp"
 #include "toaster_editor/tste_common.hpp"
@@ -82,8 +83,8 @@ namespace tste
 
 		AssetID id{c_invalidAssetId};
 
-		uint32      refCount{0u};
-		EAssetState state{EAssetState::eUnloaded};
+		TST_ALIGN_ATOMIC(uint32)      refCount{0u};
+		TST_ALIGN_ATOMIC(EAssetState) state{EAssetState::eUnloaded};
 
 		gpu::TextureHandle      texture{nullptr};
 		gpu::StateTrackerHandle stateTracker{nullptr};
@@ -108,8 +109,8 @@ namespace tste
 
 		AssetID id{c_invalidAssetId};
 
-		uint32      refCount{0u};
-		EAssetState state{EAssetState::eUnloaded};
+		TST_ALIGN_ATOMIC(uint32)      refCount{0u};
+		TST_ALIGN_ATOMIC(EAssetState) state{EAssetState::eUnloaded};
 
 		rnd::MaterialHandle                              material{nullptr};
 		rnd::PerMaterialTextureArray<TextureAssetHandle> textureDeps{};
@@ -123,8 +124,8 @@ namespace tste
 
 		AssetID id{c_invalidAssetId};
 
-		uint32      refCount{0u};
-		EAssetState state{EAssetState::eUnloaded};
+		TST_ALIGN_ATOMIC(uint32)      refCount{0u};
+		TST_ALIGN_ATOMIC(EAssetState) state{EAssetState::eUnloaded};
 
 		rnd::StaticMeshHandle       staticMesh{nullptr};
 		gpu::StateTrackerHandle     stateTracker{nullptr};
@@ -160,8 +161,8 @@ namespace tste
 
 		AssetID id{c_invalidAssetId};
 
-		uint32      refCount{0u};
-		EAssetState state{EAssetState::eUnloaded};
+		TST_ALIGN_ATOMIC(uint32)      refCount{0u};
+		TST_ALIGN_ATOMIC(EAssetState) state{EAssetState::eUnloaded};
 
 		Vector<PrefabNode> nodes;
 	};
@@ -176,8 +177,8 @@ namespace tste
 
 		AssetID id{c_invalidAssetId};
 
-		uint32      refCount{0u};
-		EAssetState state{EAssetState::eUnloaded};
+		TST_ALIGN_ATOMIC(uint32)      refCount{0u};
+		TST_ALIGN_ATOMIC(EAssetState) state{EAssetState::eUnloaded};
 
 		TST_EARRAY(gpu::TextureHandle, EEnvironmentMapType) textures;
 		TST_EARRAY(uint32, EEnvironmentMapType)             shaderReadHeapSlots;

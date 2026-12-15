@@ -203,7 +203,7 @@ namespace tste
 		uint32                  skybox_heap_slot{UINT32_MAX};
 		const EnvironmentAsset *environment{environment_asset_get(*p_scene_renderer.scene->assetMngr, p_scene_renderer.scene->currentEnvironment)};
 
-		if (!environment || environment->state != EAssetState::eReady)
+		if (!environment || std::atomic_ref<const EAssetState>{environment->state}.load() != EAssetState::eReady)
 		{
 			const EnvironmentAsset *default_environment{
 				environment_asset_get(*p_scene_renderer.scene->assetMngr, p_scene_renderer.scene->assetMngr->builtinAssets.defaultEnvironment)
@@ -252,7 +252,7 @@ namespace tste
 		{
 			const StaticMeshAsset *static_mesh{static_mesh_asset_get(*p_execution_info.assetMngr, p_smc.staticMesh)};
 
-			if (p_smc.visible && static_mesh && static_mesh->state == EAssetState::eReady)
+			if (p_smc.visible && static_mesh && std::atomic_ref<const EAssetState>{static_mesh->state}.load() == EAssetState::eReady)
 			{
 				auto &obj_data{mapped_object_data[p_out_active_object_count]};
 				obj_data.meshId      = static_mesh->staticMesh.getId();

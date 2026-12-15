@@ -187,9 +187,9 @@ namespace tste
 		if (knl::input_is_key_down(input_ctx, knl::EKeyCode::eLeftAlt) && knl::input_is_key_pressed(input_ctx, knl::EKeyCode::eE))
 			p_app.isRunning = false;
 
-		TST_LOG_INFO("Hovered: {} | Focused: {}", p_layer.viewportHovered, p_layer.viewportFocused);
+		// TST_LOG_INFO("Hovered: {} | Focused: {}", p_layer.viewportHovered, p_layer.viewportFocused);
 
-		if (p_layer.viewportHovered && p_layer.viewportFocused)
+		// if (p_layer.viewportHovered && p_layer.viewportFocused)
 		{
 			if (knl::input_is_mouse_button_pressed(input_ctx, knl::EMouseButton::eRight))
 			{
