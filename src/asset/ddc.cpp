@@ -4,6 +4,8 @@
 #include <print>
 #include <thread>
 
+#include "ktx.h"
+
 namespace tste
 {
 	constexpr uint64 c_fnv1aOffsetBasis{14695981039346656037ull};
@@ -114,22 +116,35 @@ namespace tste
 
 	auto texture_binary_serialise(const std::filesystem::path &p_dst_path, AssetID p_id, const DecodedTexturePayload &p_payload) -> bool
 	{
+		// TODO: Look into ktxTexture2_WriteToStream()
+		uint8 *                ktx_data{nullptr};
+		uint64                 ktx_data_size{0ull};
+		const ktx_error_code_e error_code{ktxTexture2_WriteToMemory(p_payload.ktxTexture, &ktx_data, &ktx_data_size)};
+		if (error_code != KTX_SUCCESS)
+		{
+			TST_LOG_ERROR("Failed to write ktx texture to ddc binary");
+			TST_FREE(ktx_data);
+			return false;
+		}
+
 		const ToastedAssetBaseHeader base_header{
 			.magic = TST_ENUM_VAL(EToastedAssetMagic::eTexture),
 			.version = c_ddcVersion,
 			.assetId = p_id,
-			.payloadSize = sizeof(ToastedTextureHeader) + p_payload.ktxDataSize
+			.payloadSize = sizeof(ToastedTextureHeader) + ktx_data_size
 		};
 
-		const ToastedTextureHeader texture_header{.ktxPayloadSize = p_payload.ktxDataSize};
+		const ToastedTextureHeader texture_header{.ktxPayloadSize = ktx_data_size};
 
 		const Array<std::span<const uint8>, 3u> file_data{
 			std::span{reinterpret_cast<const uint8 *>(&base_header), sizeof(ToastedAssetBaseHeader)},
 			std::span{reinterpret_cast<const uint8 *>(&texture_header), sizeof(ToastedTextureHeader)},
-			std::span{p_payload.ktxData, p_payload.ktxDataSize}
+			std::span{ktx_data, ktx_data_size}
 		};
 
-		return ddc_write_atomic(p_dst_path, file_data);
+		const bool out_success{ddc_write_atomic(p_dst_path, file_data)};
+		TST_FREE(ktx_data); // Free the temporary ktx binary data because it is now written to the file
+		return out_success;
 	}
 
 	auto texture_binary_deserialise(const std::filesystem::path &p_src_path, DecodedTexturePayload &p_out_payload) -> bool
@@ -151,14 +166,25 @@ namespace tste
 		if (!in_file.good() || base_header.payloadSize != (sizeof(ToastedTextureHeader) + texture_header.ktxPayloadSize))
 			return false;
 
-		p_out_payload.ktxData     = static_cast<uint8 *>(TST_MALLOC(texture_header.ktxPayloadSize));
-		p_out_payload.ktxDataSize = texture_header.ktxPayloadSize;
+		uint8 *ktx_data{static_cast<uint8 *>(TST_MALLOC(texture_header.ktxPayloadSize))};
 
 		if (texture_header.ktxPayloadSize > 0ull)
 		{
-			in_file.read(reinterpret_cast<char *>(p_out_payload.ktxData), static_cast<std::streamsize>(texture_header.ktxPayloadSize));
+			in_file.read(reinterpret_cast<char *>(ktx_data), static_cast<std::streamsize>(texture_header.ktxPayloadSize));
 			if (!in_file.good())
 				return false;
+		}
+
+		const ktx_error_code_e error_code{
+			ktxTexture2_CreateFromMemory(ktx_data, texture_header.ktxPayloadSize, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &p_out_payload.ktxTexture)
+		};
+
+		TST_FREE(ktx_data);
+
+		if (error_code != KTX_SUCCESS)
+		{
+			TST_LOG_ERROR("Failed to create ktx texture from ddc binary");
+			return false;
 		}
 
 		return true;

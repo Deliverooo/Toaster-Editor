@@ -3,8 +3,9 @@
 #include <filesystem>
 
 #include <toast_lib/map.hpp>
-#include <toast_lib/set.hpp>
 #include <toast_lib/pool.hpp>
+#include <toast_lib/queue.hpp>
+#include <toast_lib/set.hpp>
 
 #include <toast_render/mesh.hpp>
 
@@ -89,8 +90,8 @@ namespace tste
 		Vector<PendingDestroy> pendingDestroys;
 		uint64                 frameCounter{0ull};
 
-		Mutex                    jobQueueMtx;
-		Vector<CompletedDiskJob> completedJobs;
+		Mutex                   jobQueueMtx;
+		Deque<CompletedDiskJob> completedJobs;
 
 		Mutex                 toastMtx;
 		ConditionVariable     toastCnd;

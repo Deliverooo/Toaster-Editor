@@ -73,10 +73,14 @@ namespace tste
 
 		uint8 *pixel_data{stbi_load(p_path.string().c_str(), &width, &height, &num_channels, STBI_rgb_alpha)};
 		if (!pixel_data)
+		{
+			TST_LOG_ERROR("stbi_load failed to load texture's pixel data: ", p_path.string());
 			return false;
+		}
 
 		if (width == 0 || height == 0)
 		{
+			TST_LOG_ERROR("Loaded texture has invalid dimensions: [{}, {}]", width, height);
 			stbi_image_free(pixel_data);
 			return false;
 		}
@@ -87,9 +91,7 @@ namespace tste
 		const gpu::EFormat format{p_import_settings.srgb ? gpu::EFormat::eR8G8B8A8Srgb : gpu::EFormat::eR8G8B8A8Unorm};
 
 		if (!p_import_settings.srgb)
-		{
 			TST_LOG_INFO("Decoding normal map: {}", p_path.string());
-		}
 		const uint32 vk_format{gpu::vk_format_from_format(format)};
 
 		ktxTextureCreateInfo ktx_texture_create_info{
@@ -105,41 +107,49 @@ namespace tste
 			.generateMipmaps = false
 		};
 
-		ktxTexture2 *    ktx_texture{nullptr};
-		ktx_error_code_e error_code{ktxTexture2_Create(&ktx_texture_create_info, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &ktx_texture)};
+		ktx_error_code_e error_code{ktxTexture2_Create(&ktx_texture_create_info, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &p_payload->ktxTexture)};
 		if (error_code != KTX_SUCCESS)
 		{
+			TST_LOG_ERROR("Failed to create ktx texture from stb image data");
 			stbi_image_free(pixel_data);
 			return false;
 		}
 
 		const uint64 image_size{static_cast<uint64>(width) * static_cast<uint64>(height) * sizeof(uint32)};
-		error_code = ktxTexture_SetImageFromMemory(ktxTexture(ktx_texture), 0, 0, 0, pixel_data, image_size);
+		error_code = ktxTexture_SetImageFromMemory(ktxTexture(p_payload->ktxTexture), 0, 0, 0, pixel_data, image_size);
 		if (error_code != KTX_SUCCESS)
 		{
+			TST_LOG_ERROR("Failed to fill ktx texture's base mip level with data");
 			stbi_image_free(pixel_data);
-			ktxTexture_Destroy(ktxTexture(ktx_texture));
 			return false;
 		}
 
 		stbi_image_free(pixel_data);
 
 		// TODO: Allow import settings to dictate compression properties
-		// error_code = ktxTexture2_CompressBasis(ktx_texture, 1u);
+		ktxBasisParams basis_params{};
+		basis_params.structSize  = sizeof(basis_params);
+		basis_params.threadCount = 1u;
+		basis_params.uastcFlags  = KTX_PACK_UASTC_LEVEL_FASTEST;
+		basis_params.codec       = KTX_BASIS_CODEC_UASTC_LDR_4x4;
+		basis_params.uastcRDO    = false;
+		basis_params.normalMap   = false;
+		basis_params.preSwizzle  = false;
+		basis_params.noSSE       = false;
+		error_code               = ktxTexture2_CompressBasisEx(p_payload->ktxTexture, &basis_params);
+
 		if (error_code != KTX_SUCCESS)
 		{
-			ktxTexture_Destroy(ktxTexture(ktx_texture));
-			return false;
+			TST_LOG_ERROR("Failed to apply basic universal supercompression to texture");
+			return false;`
 		}
 
-		error_code = ktxTexture2_WriteToMemory(ktx_texture, &p_payload->ktxData, &p_payload->ktxDataSize);
-		if (error_code != KTX_SUCCESS)
-		{
-			ktxTexture_Destroy(ktxTexture(ktx_texture));
-			return false;
-		}
-
-		ktxTexture_Destroy(ktxTexture(ktx_texture));
+		// error_code = ktxTexture2_DeflateZstd(p_payload->ktxTexture, 3u);
+		// if (error_code != KTX_SUCCESS)
+		// {
+		// 	TST_LOG_ERROR("Failed to deflate texture");
+		// 	return false;
+		// }
 
 		return true;
 	}
@@ -507,28 +517,27 @@ namespace tste
 		if (error_code != KTX_SUCCESS)
 		{
 			stbi_image_free(pixels);
-			ktxTexture_Destroy(ktxTexture(ktx_texture));
 			return false;
 		}
 
 		stbi_image_free(pixels);
 
 		// TODO: Allow import settings to dictate compression properties
-		error_code = ktxTexture2_CompressBasis(ktx_texture, 128u);
-		if (error_code != KTX_SUCCESS)
-		{
-			ktxTexture_Destroy(ktxTexture(ktx_texture));
-			return false;
-		}
+		// error_code = ktxTexture2_CompressBasis(ktx_texture, 128u);
+		// if (error_code != KTX_SUCCESS)
+		// {
+		// ktxTexture_Destroy(ktxTexture(ktx_texture));
+		// return false;
+		// }
 
-		error_code = ktxTexture2_WriteToMemory(ktx_texture, &p_payload->ktxData, &p_payload->ktxDataSize);
-		if (error_code != KTX_SUCCESS)
-		{
-			ktxTexture_Destroy(ktxTexture(ktx_texture));
-			return false;
-		}
+		// error_code = ktxTexture2_WriteToMemory(ktx_texture, &p_payload->ktxData, &p_payload->ktxDataSize);
+		// if (error_code != KTX_SUCCESS)
+		// {
+		// 	ktxTexture_Destroy(ktxTexture(ktx_texture));
+		// 	return false;
+		// }
 
-		ktxTexture_Destroy(ktxTexture(ktx_texture));
+		// ktxTexture_Destroy(ktxTexture(ktx_texture));
 
 		return true;
 	}
@@ -1246,9 +1255,11 @@ namespace tste
 			const bool is_virtual{metadata->parentId != c_invalidAssetId};
 
 			// Check if the texture was previously cached and attempt to deserialise
-			std::error_code error_code{};
-			if (!p_cache_path.empty() && std::filesystem::exists(p_cache_path, error_code))
-				success = texture_binary_deserialise(p_cache_path, *payload);
+			{
+				std::error_code error_code{};
+				if (!p_cache_path.empty() && std::filesystem::exists(p_cache_path, error_code))
+					success = texture_binary_deserialise(p_cache_path, *payload);
+			}
 
 			// If the texture could not be deserialised or the cache path does not exist, the texture will be serialised and then copied into memory.
 			if (!success)
@@ -1264,9 +1275,27 @@ namespace tste
 				}
 			}
 
+			// If the texture deserialised from the binary or was successfully decoded from disk, transcode the ktx texture and get it's mip data
+			if (success)
+			{
+				TST_ASSERT(payload->ktxTexture);
+				if (ktxTexture2_NeedsTranscoding(payload->ktxTexture))
+				{
+					ktx_transcode_fmt_e    target_format{KTX_TTF_BC7_RGBA};
+					const ktx_error_code_e error_code{ktxTexture2_TranscodeBasis(payload->ktxTexture, target_format, 0u)};
+					if (error_code != KTX_SUCCESS)
+					{
+						TST_LOG_ERROR("Failed to transcode texture");
+						success = false;
+					}
+				}
+			}
+
 			if (!success)
 			{
-				TST_FREE(payload->ktxData);
+				if (payload->ktxTexture)
+					ktxTexture2_Destroy(payload->ktxTexture);
+
 				delete payload;
 				payload = nullptr;
 			}
@@ -1470,6 +1499,9 @@ namespace tste
 			{
 				TST_LOG_ERROR("Failed to load texture");
 
+				if (payload && payload->ktxTexture)
+					ktxTexture2_Destroy(payload->ktxTexture);
+
 				{
 					ScopedAtomic state{asset->state};
 					state.store(EAssetState::eFailed);
@@ -1490,25 +1522,7 @@ namespace tste
 			return;
 		}
 
-		ktxTexture2 *    ktx_texture{nullptr};
-		ktx_error_code_e error_code{ktxTexture2_CreateFromMemory(payload->ktxData, payload->ktxDataSize, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &ktx_texture)};
-		if (error_code != KTX_SUCCESS)
-		{
-			on_failed();
-			return;
-		}
-
-		if (ktxTexture2_NeedsTranscoding(ktx_texture))
-		{
-			ktx_transcode_fmt_e target_format{KTX_TTF_BC7_RGBA};
-			error_code = ktxTexture2_TranscodeBasis(ktx_texture, target_format, 0u);
-			if (error_code != KTX_SUCCESS)
-			{
-				ktxTexture2_Destroy(ktx_texture);
-				on_failed();
-				return;
-			}
-		}
+		ktxTexture2 *ktx_texture{payload->ktxTexture};
 
 		gpu::TextureDesc texture_desc{};
 		texture_desc.extent      = {ktx_texture->baseWidth, ktx_texture->baseHeight, 1u};
@@ -1873,13 +1887,7 @@ namespace tste
 		{
 			case EAssetType::eTexture:
 			{
-				auto payload{static_cast<DecodedTexturePayload *>(p_job.payload)};
-
-				if (payload)
-				{
-					TST_FREE(payload->ktxData);
-					delete payload;
-				}
+				delete static_cast<DecodedTexturePayload *>(p_job.payload);
 				break;
 			}
 			case EAssetType::eMaterial:
@@ -2031,99 +2039,90 @@ namespace tste
 
 	auto asset_mngr_update(EditorAssetManager &p_mngr) -> void
 	{
-		Vector<CompletedDiskJob> completed_jobs;
+		static constexpr uint32 c_max_jobs_per_frame{4u};
+		static constexpr auto   c_max_process_time{std::chrono::milliseconds(2)}; // Max 2 milliseconds for 4 jobs to process
 
-		mutex_lock(p_mngr.jobQueueMtx);
-		completed_jobs.swap(p_mngr.completedJobs);
-		mutex_unlock(p_mngr.jobQueueMtx);
+		uint32 processed_count{0u};
+		auto   start_time{std::chrono::high_resolution_clock::now()};
 
-		tf::Taskflow taskflow{};
-
-		tf::Task process_completed_jobs{};
-		if (!completed_jobs.empty())
 		{
-			process_completed_jobs = taskflow.for_each_index(0u, static_cast<uint32>(completed_jobs.size()), 1u, [&](uint32 p_index) -> void
+			TSTE_PROFILE_SCP_N("Process completed jobs");
+
+			while (processed_count < c_max_jobs_per_frame)
 			{
-				const CompletedDiskJob &job{completed_jobs[p_index]};
+				if (processed_count > 0u && (std::chrono::high_resolution_clock::now() - start_time) >= c_max_process_time)
+					break;
+
+				CompletedDiskJob job{};
+				{
+					mutex_lock(p_mngr.jobQueueMtx);
+					if (p_mngr.completedJobs.empty())
+					{
+						mutex_unlock(p_mngr.jobQueueMtx);
+						break;
+					}
+					job = p_mngr.completedJobs.front();
+					p_mngr.completedJobs.pop_front();
+					mutex_unlock(p_mngr.jobQueueMtx);
+				}
+
 				switch (job.type)
 				{
-					case EAssetType::eTexture:
-					{
-						_process_completed_texture_job(p_mngr, job);
+					case EAssetType::eTexture: _process_completed_texture_job(p_mngr, job);
 						break;
-					}
-					case EAssetType::eMaterial:
-					{
-						_process_completed_material_job(p_mngr, job);
+					case EAssetType::eMaterial: _process_completed_material_job(p_mngr, job);
 						break;
-					}
-					case EAssetType::eStaticMesh:
-					{
-						_process_completed_static_mesh_job(p_mngr, job);
+					case EAssetType::eStaticMesh: _process_completed_static_mesh_job(p_mngr, job);
 						break;
-					}
-					case EAssetType::ePrefab:
-					{
-						_process_completed_prefab_job(p_mngr, job);
+					case EAssetType::ePrefab: _process_completed_prefab_job(p_mngr, job);
 						break;
-					}
-					case EAssetType::eEnvironment:
-					{
-						_process_completed_environment_job(p_mngr, job);
+					case EAssetType::eEnvironment: _process_completed_environment_job(p_mngr, job);
 						break;
-					}
 					default: break;
 				}
 
 				_destroy_job_payload(job);
-			});
+				++processed_count;
+			}
 		}
-
-		// Remove all unused assets
-		#define TSTE_REMOVE_UNUSED(__name, __name_upper, __name_plural_upper){\
-		std::unique_lock<std::shared_mutex> _lock{p_mngr.loaded##__name_plural_upper##Mtx};\
-		for (auto __name##_it{p_mngr.loaded##__name_plural_upper.begin()}; __name##_it != p_mngr.loaded##__name_plural_upper.end();)\
-		{\
-		const __name_upper##Asset &asset{p_mngr.__name##Assets[__name##_it->second]};\
-		if (ScopedAtomic{asset.refCount}.load() == 0u && asset.state != EAssetState::eLoading && asset.state != EAssetState::eUploadingToGPU)\
-		{\
-		p_mngr.pendingDestroys.emplace_back(PendingDestroy{p_mngr.frameCounter, static_cast<uint64>(__name##_it->second), EAssetType::e##__name_upper});\
-		__name##_it = p_mngr.loaded##__name_plural_upper.erase(__name##_it);\
-		}\
-		else\
-		++__name##_it;\
-		}}
-
-		tf::Task remove_textures{taskflow.emplace([&]() -> void { TSTE_REMOVE_UNUSED(texture, Texture, Textures); })};
-		tf::Task remove_materials{taskflow.emplace([&]() -> void { TSTE_REMOVE_UNUSED(material, Material, Materials); })};
-		tf::Task remove_static_meshes{taskflow.emplace([&]() -> void { TSTE_REMOVE_UNUSED(staticMesh, StaticMesh, StaticMeshes); })};
-		tf::Task remove_prefabs{taskflow.emplace([&]() -> void { TSTE_REMOVE_UNUSED(prefab, Prefab, Prefabs); })};
-		tf::Task remove_environments{taskflow.emplace([&]() -> void { TSTE_REMOVE_UNUSED(environment, Environment, Environments); })};
-
-		tf::Task destroy_pending_deletions{
-			taskflow.emplace([&]() -> void
-			{
-				for (auto it{p_mngr.pendingDestroys.begin()}; it != p_mngr.pendingDestroys.end();)
-				{
-					if (p_mngr.frameCounter - it->frame >= c_maxFramesInFlight)
-					{
-						_destroy_pending_asset(p_mngr, *it);
-						it = p_mngr.pendingDestroys.erase(it);
-					}
-					else
-						++it;
-				}
-			})
-		};
-
-		destroy_pending_deletions.succeed(remove_textures, remove_materials, remove_static_meshes, remove_prefabs, remove_environments);
 
 		{
-			TSTE_PROFILE_SCP_N("Run job processing");
-			p_mngr.executor->run(taskflow).wait();
-		}
+			TSTE_PROFILE_SCP_N("Remove unused assets");
 
-		#undef TSTE_REMOVE_UNUSED
+			// Remove all unused assets
+			#define TSTE_REMOVE_UNUSED(__name, __name_upper, __name_plural_upper){\
+				std::unique_lock<std::shared_mutex> _lock{p_mngr.loaded##__name_plural_upper##Mtx};\
+				for (auto __name##_it{p_mngr.loaded##__name_plural_upper.begin()}; __name##_it != p_mngr.loaded##__name_plural_upper.end();)\
+				{\
+				const __name_upper##Asset &asset{p_mngr.__name##Assets[__name##_it->second]};\
+				if (ScopedAtomic{asset.refCount}.load() == 0u && asset.state != EAssetState::eLoading && asset.state != EAssetState::eUploadingToGPU)\
+				{\
+				p_mngr.pendingDestroys.emplace_back(PendingDestroy{p_mngr.frameCounter, static_cast<uint64>(__name##_it->second), EAssetType::e##__name_upper});\
+				__name##_it = p_mngr.loaded##__name_plural_upper.erase(__name##_it);\
+				}\
+				else\
+				++__name##_it;\
+				}}
+
+			TSTE_REMOVE_UNUSED(texture, Texture, Textures);
+			TSTE_REMOVE_UNUSED(material, Material, Materials);
+			TSTE_REMOVE_UNUSED(staticMesh, StaticMesh, StaticMeshes);
+			TSTE_REMOVE_UNUSED(prefab, Prefab, Prefabs);
+			TSTE_REMOVE_UNUSED(environment, Environment, Environments);
+
+			for (auto it{p_mngr.pendingDestroys.begin()}; it != p_mngr.pendingDestroys.end();)
+			{
+				if (p_mngr.frameCounter - it->frame >= c_maxFramesInFlight)
+				{
+					_destroy_pending_asset(p_mngr, *it);
+					it = p_mngr.pendingDestroys.erase(it);
+				}
+				else
+					++it;
+			}
+
+			#undef TSTE_REMOVE_UNUSED
+		}
 
 		++p_mngr.frameCounter;
 	}

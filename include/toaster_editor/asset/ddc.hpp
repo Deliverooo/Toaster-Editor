@@ -4,6 +4,8 @@
 
 #include "asset_metadata.hpp"
 
+struct ktxTexture2;
+
 namespace tste
 {
 	constexpr uint32 c_ddcVersion{1u};
@@ -106,8 +108,11 @@ namespace tste
 
 	struct DecodedTexturePayload
 	{
-		uint8 *ktxData{nullptr}; // This data is in the KTX 2.0 format
-		uint64 ktxDataSize{0ull};
+		// uint8 *ktxData{nullptr}; // This data is in the KTX 2.0 format
+		// uint64 ktxDataSize{0ull};
+
+		// Only populated after the data is obtained through the ddc or by decoding on the worker thread
+		ktxTexture2 *ktxTexture{nullptr};
 	};
 
 	struct DecodedMaterialPayload
@@ -151,7 +156,9 @@ namespace tste
 	// May free unused space, but next time the editor starts up, all resources will have to be loaded from source, so it will take a long time...
 	auto ddc_invalidate_all(const std::filesystem::path &p_cache_dir) -> bool;
 
+	// Requires the p_payload to have an valid ktxTexture2 that has already been populated with data
 	auto texture_binary_serialise(const std::filesystem::path &p_dst_path, AssetID p_id, const DecodedTexturePayload &p_payload) -> bool;
+	// Actually creates the ktxTexture2 in p_out_payload from the binary data
 	auto texture_binary_deserialise(const std::filesystem::path &p_src_path, DecodedTexturePayload &p_out_payload) -> bool;
 
 	auto material_binary_serialise(const std::filesystem::path &p_dst_path, AssetID p_id, const DecodedMaterialPayload &p_payload) -> bool;
