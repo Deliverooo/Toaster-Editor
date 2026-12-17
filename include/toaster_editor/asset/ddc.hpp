@@ -108,9 +108,6 @@ namespace tste
 
 	struct DecodedTexturePayload
 	{
-		// uint8 *ktxData{nullptr}; // This data is in the KTX 2.0 format
-		// uint64 ktxDataSize{0ull};
-
 		// Only populated after the data is obtained through the ddc or by decoding on the worker thread
 		ktxTexture2 *ktxTexture{nullptr};
 	};
@@ -137,11 +134,9 @@ namespace tste
 
 	struct DecodedEnvironmentPayload
 	{
-		uint8 *skyboxData{nullptr}; // This data is in the KTX 2.0 format
-		uint64 skyboxDataSize{0ull};
-
-		uint8 *diffuseIrradianceData{nullptr}; // This data is in the KTX 2.0 format
-		uint64 diffuseIrradianceDataSize{0ull};
+		// Only populated after the data is obtained through the ddc or by decoding on the worker thread
+		ktxTexture2 *skyboxKtx{nullptr};
+		ktxTexture2 *diffuseIrradianceKtx{nullptr};
 	};
 
 	#pragma endregion
@@ -170,6 +165,8 @@ namespace tste
 	auto prefab_binary_serialise(const std::filesystem::path &p_dst_path, AssetID p_id, const DecodedPrefabPayload &p_payload) -> bool;
 	auto prefab_binary_deserialise(const std::filesystem::path &p_src_path, DecodedPrefabPayload &p_out_payload) -> bool;
 
+	// Requires the p_payload to have valid ktxTexture2s that have already been populated with data
 	auto environment_binary_serialise(const std::filesystem::path &p_dst_path, AssetID p_id, const DecodedEnvironmentPayload &p_payload) -> bool;
+	// Actually creates the ktxTexture2s in p_out_payload from the binary data
 	auto environment_binary_deserialise(const std::filesystem::path &p_src_path, DecodedEnvironmentPayload &p_out_payload) -> bool;
 }

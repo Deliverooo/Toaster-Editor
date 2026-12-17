@@ -1,6 +1,6 @@
 #pragma once
 
-#define TSTE_PROFILE_ENABLE
+// #define TSTE_PROFILE_ENABLE
 #ifdef TSTE_PROFILE_ENABLE
 
 #include <tracy/Tracy.hpp>

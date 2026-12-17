@@ -141,7 +141,7 @@ namespace tste
 		if (error_code != KTX_SUCCESS)
 		{
 			TST_LOG_ERROR("Failed to apply basic universal supercompression to texture");
-			return false;`
+			return false;
 		}
 
 		// error_code = ktxTexture2_DeflateZstd(p_payload->ktxTexture, 3u);
@@ -1159,6 +1159,8 @@ namespace tste
 		gpu::resource_descriptor_heap_free_texture_slots(gpu_ctx, resource_heap, storage_heap_slots);
 		gpu::resource_descriptor_heap_free_texture_slots(gpu_ctx, resource_heap, shader_read_heap_slots);
 
+		ktx_error_code_e error_code{KTX_SUCCESS};
+
 		// Skybox
 		{
 			ktxTextureCreateInfo skybox_ktx_create_info{
@@ -1174,27 +1176,18 @@ namespace tste
 				.generateMipmaps = false
 			};
 
-			ktxTexture2 *    skybox_ktx{nullptr};
-			ktx_error_code_e error_code{ktxTexture2_Create(&skybox_ktx_create_info, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &skybox_ktx)};
+			error_code = ktxTexture2_Create(&skybox_ktx_create_info, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &p_payload->skyboxKtx);
 			if (error_code != KTX_SUCCESS)
 			{
-				TST_PERMA_ASSERT(false);
+				TST_LOG_ERROR("Failed to create skybox map ktx texture");
+				gpu::buffer_destroy_n(gpu_ctx, readback_buffers);
+				gpu::texture_destroy_n(gpu_ctx, environment_textures);
 				return false;
 			}
 
 			for (const auto &slice: skybox_slices)
-				ktxTexture_SetImageFromMemory(ktxTexture(skybox_ktx), slice.mipLevel, 0, slice.face,
+				ktxTexture_SetImageFromMemory(ktxTexture(p_payload->skyboxKtx), slice.mipLevel, 0, slice.face,
 										  static_cast<uint8 *>(readback_buffer_mapped[EEnvironmentMapType::eSkybox]) + slice.offset, slice.size);
-
-			error_code = ktxTexture2_WriteToMemory(skybox_ktx, &p_payload->skyboxData, &p_payload->skyboxDataSize);
-			if (error_code != KTX_SUCCESS)
-			{
-				TST_PERMA_ASSERT(false);
-				ktxTexture_Destroy(ktxTexture(skybox_ktx));
-				return false;
-			}
-
-			ktxTexture_Destroy(ktxTexture(skybox_ktx));
 		}
 		// Diffuse irradiance
 		{
@@ -1211,27 +1204,18 @@ namespace tste
 				.generateMipmaps = false
 			};
 
-			ktxTexture2 *    diffuse_irradiance_ktx{nullptr};
-			ktx_error_code_e error_code{ktxTexture2_Create(&diffuse_irradiance_ktx_create_info, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &diffuse_irradiance_ktx)};
+			error_code = ktxTexture2_Create(&diffuse_irradiance_ktx_create_info, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &p_payload->diffuseIrradianceKtx);
 			if (error_code != KTX_SUCCESS)
 			{
-				TST_PERMA_ASSERT(false);
+				TST_LOG_ERROR("Failed to create diffuse irradiance map ktx texture");
+				gpu::buffer_destroy_n(gpu_ctx, readback_buffers);
+				gpu::texture_destroy_n(gpu_ctx, environment_textures);
 				return false;
 			}
 
 			for (const auto &slice: diffuse_irradiance_slices)
-				ktxTexture_SetImageFromMemory(ktxTexture(diffuse_irradiance_ktx), slice.mipLevel, 0, slice.face,
+				ktxTexture_SetImageFromMemory(ktxTexture(p_payload->diffuseIrradianceKtx), slice.mipLevel, 0, slice.face,
 										  static_cast<uint8 *>(readback_buffer_mapped[EEnvironmentMapType::eDiffuseIrradiance]) + slice.offset, slice.size);
-
-			error_code = ktxTexture2_WriteToMemory(diffuse_irradiance_ktx, &p_payload->diffuseIrradianceData, &p_payload->diffuseIrradianceDataSize);
-			if (error_code != KTX_SUCCESS)
-			{
-				TST_PERMA_ASSERT(false);
-				ktxTexture_Destroy(ktxTexture(diffuse_irradiance_ktx));
-				return false;
-			}
-
-			ktxTexture_Destroy(ktxTexture(diffuse_irradiance_ktx));
 		}
 
 		gpu::buffer_destroy_n(gpu_ctx, readback_buffers);
@@ -1435,10 +1419,12 @@ namespace tste
 			auto payload{new DecodedEnvironmentPayload{}};
 			bool success{false};
 
-			// Check if the environment was previously cached and attempt to deserialise
-			std::error_code error_code{};
-			if (!p_cache_path.empty() && std::filesystem::exists(p_cache_path, error_code))
-				success = environment_binary_deserialise(p_cache_path, *payload);
+			{
+				// Check if the environment was previously cached and attempt to deserialise
+				std::error_code error_code{};
+				if (!p_cache_path.empty() && std::filesystem::exists(p_cache_path, error_code))
+					success = environment_binary_deserialise(p_cache_path, *payload);
+			}
 
 			// If the environment could not be deserialised or the cache path does not exist, the environment will be serialised and then copied into memory.
 			if (!success)
@@ -1458,10 +1444,40 @@ namespace tste
 				}
 			}
 
+			// If the environment deserialised from the binary or was successfully decoded from disk, transcode the ktx textures and get their mip data
+			if (success)
+			{
+				const ktx_transcode_fmt_e target_format{KTX_TTF_BC7_RGBA};
+
+				ktx_error_code_e error_code{KTX_SUCCESS};
+				if (ktxTexture2_NeedsTranscoding(payload->skyboxKtx))
+				{
+					error_code = ktxTexture2_TranscodeBasis(payload->skyboxKtx, target_format, 0u);
+					if (error_code != KTX_SUCCESS)
+					{
+						TST_LOG_ERROR("Failed to transcode skybox map");
+						success = false;
+					}
+				}
+
+				if (success && ktxTexture2_NeedsTranscoding(payload->diffuseIrradianceKtx))
+				{
+					error_code = ktxTexture2_TranscodeBasis(payload->diffuseIrradianceKtx, target_format, 0u);
+					if (error_code != KTX_SUCCESS)
+					{
+						TST_LOG_ERROR("Failed to transcode diffuse irradiance map");
+						success = false;
+					}
+				}
+			}
+
 			if (!success)
 			{
-				TST_FREE(payload->skyboxData);
-				TST_FREE(payload->diffuseIrradianceData);
+				if (payload->skyboxKtx)
+					ktxTexture2_Destroy(payload->skyboxKtx);
+				if (payload->diffuseIrradianceKtx)
+					ktxTexture2_Destroy(payload->diffuseIrradianceKtx);
+
 				delete payload;
 				payload = nullptr;
 			}
@@ -1735,25 +1751,27 @@ namespace tste
 
 		#pragma region skybox
 
-		ktxTexture2 *    skybox_ktx{nullptr};
-		ktx_error_code_e error_code{ktxTexture2_CreateFromMemory(payload->skyboxData, payload->skyboxDataSize, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &skybox_ktx)};
-		if (error_code != KTX_SUCCESS)
-		{
-			on_failed();
-			return;
-		}
+		// ktxTexture2 *    skybox_ktx{nullptr};
+		// ktx_error_code_e error_code{ktxTexture2_CreateFromMemory(payload->skyboxData, payload->skyboxDataSize, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &skybox_ktx)};
+		// if (error_code != KTX_SUCCESS)
+		// {
+		// 	on_failed();
+		// 	return;
+		// }
+		//
+		// if (ktxTexture2_NeedsTranscoding(skybox_ktx))
+		// {
+		// 	ktx_transcode_fmt_e target_format{KTX_TTF_BC7_RGBA};
+		// 	error_code = ktxTexture2_TranscodeBasis(skybox_ktx, target_format, 0u);
+		// 	if (error_code != KTX_SUCCESS)
+		// 	{
+		// 		ktxTexture2_Destroy(skybox_ktx);
+		// 		on_failed();
+		// 		return;
+		// 	}
+		// }
 
-		if (ktxTexture2_NeedsTranscoding(skybox_ktx))
-		{
-			ktx_transcode_fmt_e target_format{KTX_TTF_BC7_RGBA};
-			error_code = ktxTexture2_TranscodeBasis(skybox_ktx, target_format, 0u);
-			if (error_code != KTX_SUCCESS)
-			{
-				ktxTexture2_Destroy(skybox_ktx);
-				on_failed();
-				return;
-			}
-		}
+		ktxTexture2 *skybox_ktx{payload->skyboxKtx};
 
 		Vector<gpu::BufferTextureCopyRegion> skybox_copy_regions;
 		for (uint32 level{0u}; level < skybox_ktx->numLevels; ++level)
@@ -1775,26 +1793,7 @@ namespace tste
 
 		#pragma region diffuse irradiance
 
-		ktxTexture2 *diffuse_irradiance_ktx{nullptr};
-		error_code = ktxTexture2_CreateFromMemory(payload->diffuseIrradianceData, payload->diffuseIrradianceDataSize, KTX_TEXTURE_CREATE_ALLOC_STORAGE,
-												  &diffuse_irradiance_ktx);
-		if (error_code != KTX_SUCCESS)
-		{
-			on_failed();
-			return;
-		}
-
-		if (ktxTexture2_NeedsTranscoding(diffuse_irradiance_ktx))
-		{
-			ktx_transcode_fmt_e target_format{KTX_TTF_BC7_RGBA};
-			error_code = ktxTexture2_TranscodeBasis(diffuse_irradiance_ktx, target_format, 0u);
-			if (error_code != KTX_SUCCESS)
-			{
-				ktxTexture2_Destroy(diffuse_irradiance_ktx);
-				on_failed();
-				return;
-			}
-		}
+		ktxTexture2 *diffuse_irradiance_ktx{payload->diffuseIrradianceKtx};
 
 		Vector<gpu::BufferTextureCopyRegion> diffuse_irradiance_copy_regions;
 		for (uint32 level{0u}; level < diffuse_irradiance_ktx->numLevels; ++level)
@@ -1902,14 +1901,7 @@ namespace tste
 			}
 			case EAssetType::eEnvironment:
 			{
-				auto payload{static_cast<DecodedEnvironmentPayload *>(p_job.payload)};
-
-				if (payload)
-				{
-					TST_FREE(payload->skyboxData);
-					TST_FREE(payload->diffuseIrradianceData);
-					delete payload;
-				}
+				delete static_cast<DecodedEnvironmentPayload *>(p_job.payload);
 				break;
 			}
 			default: break;
@@ -2039,7 +2031,7 @@ namespace tste
 
 	auto asset_mngr_update(EditorAssetManager &p_mngr) -> void
 	{
-		static constexpr uint32 c_max_jobs_per_frame{4u};
+		static constexpr uint32 c_max_jobs_per_frame{2u};
 		static constexpr auto   c_max_process_time{std::chrono::milliseconds(2)}; // Max 2 milliseconds for 4 jobs to process
 
 		uint32 processed_count{0u};

@@ -473,26 +473,49 @@ namespace tste
 
 	auto environment_binary_serialise(const std::filesystem::path &p_dst_path, AssetID p_id, const DecodedEnvironmentPayload &p_payload) -> bool
 	{
+		// TODO: Look into ktxTexture2_WriteToStream()
+		uint8 *          skybox_ktx_data{nullptr};
+		uint64           skybox_ktx_data_size{0ull};
+		ktx_error_code_e error_code{ktxTexture2_WriteToMemory(p_payload.skyboxKtx, &skybox_ktx_data, &skybox_ktx_data_size)};
+		if (error_code != KTX_SUCCESS)
+		{
+			TST_LOG_ERROR("Failed to write skybox ktx texture to ddc binary");
+			TST_FREE(skybox_ktx_data);
+			return false;
+		}
+
+		uint8 *diffuse_irradiance_ktx_data{nullptr};
+		uint64 diffuse_irradiance_ktx_data_size{0ull};
+		error_code = ktxTexture2_WriteToMemory(p_payload.diffuseIrradianceKtx, &diffuse_irradiance_ktx_data, &diffuse_irradiance_ktx_data_size);
+		if (error_code != KTX_SUCCESS)
+		{
+			TST_LOG_ERROR("Failed to write diffuse irradiance ktx texture to ddc binary");
+			TST_FREE(skybox_ktx_data);
+			TST_FREE(diffuse_irradiance_ktx_data);
+			return false;
+		}
+
 		const ToastedAssetBaseHeader base_header{
 			.magic = TST_ENUM_VAL(EToastedAssetMagic::eEnvironment),
 			.version = c_ddcVersion,
 			.assetId = p_id,
-			.payloadSize = sizeof(ToastedEnvironmentHeader) + p_payload.skyboxDataSize + p_payload.diffuseIrradianceDataSize
+			.payloadSize = sizeof(ToastedEnvironmentHeader) + skybox_ktx_data_size + diffuse_irradiance_ktx_data_size
 		};
 
-		const ToastedEnvironmentHeader environment_header{
-			.skyboxPayloadSize = p_payload.skyboxDataSize,
-			.diffuseIrradiancePayloadSize = p_payload.diffuseIrradianceDataSize
-		};
+		const ToastedEnvironmentHeader environment_header{.skyboxPayloadSize = skybox_ktx_data_size, .diffuseIrradiancePayloadSize = diffuse_irradiance_ktx_data_size};
 
 		const Array<std::span<const uint8>, 4u> file_data{
 			std::span{reinterpret_cast<const uint8 *>(&base_header), sizeof(ToastedAssetBaseHeader)},
 			std::span{reinterpret_cast<const uint8 *>(&environment_header), sizeof(ToastedEnvironmentHeader)},
-			std::span{p_payload.skyboxData, p_payload.skyboxDataSize},
-			std::span{p_payload.diffuseIrradianceData, p_payload.diffuseIrradianceDataSize},
+			std::span{skybox_ktx_data, skybox_ktx_data_size},
+			std::span{diffuse_irradiance_ktx_data, diffuse_irradiance_ktx_data_size},
 		};
 
-		return ddc_write_atomic(p_dst_path, file_data);
+		const bool out_success{ddc_write_atomic(p_dst_path, file_data)};
+		// Free the temporary ktx binary data because it is now written to the file
+		TST_FREE(diffuse_irradiance_ktx_data);
+		TST_FREE(skybox_ktx_data);
+		return out_success;
 	}
 
 	auto environment_binary_deserialise(const std::filesystem::path &p_src_path, DecodedEnvironmentPayload &p_out_payload) -> bool
@@ -515,24 +538,45 @@ namespace tste
 														   diffuseIrradiancePayloadSize))
 			return false;
 
-		p_out_payload.skyboxData     = static_cast<uint8 *>(TST_MALLOC(environment_header.skyboxPayloadSize));
-		p_out_payload.skyboxDataSize = environment_header.skyboxPayloadSize;
-
-		p_out_payload.diffuseIrradianceData     = static_cast<uint8 *>(TST_MALLOC(environment_header.diffuseIrradiancePayloadSize));
-		p_out_payload.diffuseIrradianceDataSize = environment_header.diffuseIrradiancePayloadSize;
+		uint8 *skybox_ktx_data{static_cast<uint8 *>(TST_MALLOC(environment_header.skyboxPayloadSize))};
 
 		if (environment_header.skyboxPayloadSize > 0ull)
 		{
-			in_file.read(reinterpret_cast<char *>(p_out_payload.skyboxData), static_cast<std::streamsize>(environment_header.skyboxPayloadSize));
+			in_file.read(reinterpret_cast<char *>(skybox_ktx_data), static_cast<std::streamsize>(environment_header.skyboxPayloadSize));
 			if (!in_file.good())
 				return false;
 		}
 
+		ktx_error_code_e error_code{
+			ktxTexture2_CreateFromMemory(skybox_ktx_data, environment_header.skyboxPayloadSize, KTX_TEXTURE_CREATE_ALLOC_STORAGE, &p_out_payload.skyboxKtx)
+		};
+
+		TST_FREE(skybox_ktx_data);
+
+		if (error_code != KTX_SUCCESS)
+		{
+			TST_LOG_ERROR("Failed to create ktx texture for skybox map from ddc binary");
+			return false;
+		}
+
+		uint8 *diffuse_irradiance_ktx_data{static_cast<uint8 *>(TST_MALLOC(environment_header.diffuseIrradiancePayloadSize))};
+
 		if (environment_header.diffuseIrradiancePayloadSize > 0ull)
 		{
-			in_file.read(reinterpret_cast<char *>(p_out_payload.diffuseIrradianceData), static_cast<std::streamsize>(environment_header.diffuseIrradiancePayloadSize));
+			in_file.read(reinterpret_cast<char *>(diffuse_irradiance_ktx_data), static_cast<std::streamsize>(environment_header.diffuseIrradiancePayloadSize));
 			if (!in_file.good())
 				return false;
+		}
+
+		error_code = ktxTexture2_CreateFromMemory(diffuse_irradiance_ktx_data, environment_header.diffuseIrradiancePayloadSize, KTX_TEXTURE_CREATE_ALLOC_STORAGE,
+												  &p_out_payload.diffuseIrradianceKtx);
+
+		TST_FREE(diffuse_irradiance_ktx_data);
+
+		if (error_code != KTX_SUCCESS)
+		{
+			TST_LOG_ERROR("Failed to create ktx texture for diffuse irradiance map from ddc binary");
+			return false;
 		}
 
 		return true;
